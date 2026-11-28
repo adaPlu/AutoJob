@@ -148,3 +148,14 @@ test('prelogin never reserves blocked sign-in or CAPTCHA pages for search',async
    assert.equal(state.closed,true);
  }finally{fs.rmSync(root,{recursive:true,force:true});}
 });
+
+
+test('prelogin exposes waiting stage before manual READY and preserves cancellation',async()=>{
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'job-login-waiting-'));
+ const events=[];
+ try{
+  const stage=await runPreLogin({context:contextWithStates([{url:'https://www.linkedin.com/feed/',signals:{}}]),root,config:{sources:['linkedin']},onAwaitReady:()=>events.push('waiting'),ask:async()=>{events.push('prompt');return 'CANCEL';},logger:{log:()=>{},warn:()=>{}}});
+  assert.deepEqual(events,['waiting','prompt']);
+  assert.equal(stage.proceed,false);
+ }finally{fs.rmSync(root,{recursive:true,force:true});}
+});
