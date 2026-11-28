@@ -27,3 +27,16 @@ export function classificationFromApplication(text='') {
   if(/\b(sign in|log in|create an account|sign up)\b/i.test(s) && /\b(password|email address|continue with google|continue with linkedin)\b/i.test(s)) return 'authentication-required';
   return '';
 }
+
+
+// Do not confuse remote work with worldwide eligibility. Only reject explicit
+// foreign-country requirements for a US-based applicant; ambiguous cases
+// remain subject to the existing screening/review gate.
+export function foreignLocationRestriction(title='',text='',profile={}){
+  if(!/^(?:united states(?: of america)?|usa|us|u\.s\.?a?\.?)$/i.test(String(profile.country||'').trim()))return '';
+  const countries='India|Canada|Ecuador|Brazil|Mexico|Argentina|Colombia|Philippines|United Kingdom|Germany|Poland|Portugal|Spain|France|Australia|New Zealand';
+  const named=new RegExp('(?:\\(|\\[)('+countries+')(?:\\)|\\])\\s*$','i').exec(String(title));
+  if(named)return named[1];
+  const requirement=new RegExp('\\b(?:must (?:currently )?(?:be (?:based|located)|live|reside)|only candidates (?:based|located)|applicants must (?:be (?:based|located)|live|reside))\\s+in\\s+(?:the )?('+countries+')\\b(?!\\s*(?:,|or\\b|and\\b|/))','i').exec(String(text).slice(0,24000));
+  return requirement?.[1]||'';
+}
