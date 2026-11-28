@@ -52,6 +52,14 @@ test('fills a real browser application form, selects resume and clicks final sub
       assert.equal(lowFit.status,'skipped-low-fit');
       assert.equal(lowFit.applicationStarted,false);
       assert.equal(started,1,'rejected posting must not notify application start');
+      const lowFitAllowed=await processJob({context,job:{url:jobUrl,source:'companycareers',anchorText:'Junior Software Engineer'},
+        config:{autoSubmit:true,strictRemote:true,requireResumeUpload:true,minFitScore:10000,skipLowFit:false,preferredKeywords:['java','python'],submissionVerifyTimeoutMs:4500},
+        profile:{firstName:'Taylor',lastName:'Sample',email:'taylor@example.test',phone:'5551234567'},resumePath,
+        outboxDir:path.join(tmp,'outbox'),fitScore:0,ledgerFile:path.join(tmp,'low-fit-allowed-ledger.json'),
+        onApplicationStarted:()=>{started++;}});
+      assert.equal(lowFitAllowed.status,'submitted-pending-receipt',JSON.stringify(lowFitAllowed));
+      assert.equal(started,2,'low-fit posting is allowed when filter is disabled');
+
     }finally{
       await browser?.close();
       fs.rmSync(tmp,{recursive:true,force:true});

@@ -375,3 +375,10 @@ If `preLogin.closeLoginTabs=false`, account tabs remain open as before and disco
 AutoJob saves job outcomes to `data/application-log.csv` and submission states to `data/submit-ledger.json` in the installation folder. These are durable local records, **not an SQL database**. Retain and back up both when updating or moving installations. At startup, the automator reloads both files and skips jobs with confirmed applications, an unverified Submit click, or an interrupted write-ahead Submit attempt; do not retry uncertain submissions until independently checked. URLs are normalized to remove known tracking parameters, including LinkedIn alternate search URLs, Jobright visit tokens, and Handshake search IDs, while preserving distinct job requisition IDs. An older ledger using those tracked URLs is normalized when read, so its protective records continue to work after an update.
 
 This protection is keyed to canonicalized job URLs. An employer posting and an entirely different third-party listing URL may still represent the same opening without sharing a detectable key, so it is **not** proof against every cross-site duplicate. Confirm uncertain submissions through the employer or a receipt before using `src/resolve.js` to permit another attempt. Never delete application history to increase submission counts.
+
+
+### Resume tailoring and duplicate review
+
+Set `skipLowFit: false` to keep fit scores informational, and `tailorResume: true` to enable local PDF summary tailoring. Install Python and PyMuPDF (`python -m pip install pymupdf`) for tailoring; otherwise the original resume is used. The original is never overwritten. Tailoring uses only skills already present in the source PDF and applicant profile. Generated files remain in the ignored outbox directory.
+
+Protected submissions with matching employer/title or a recognized shared requisition are held for manual duplicate review, not counted as successful applications. Gmail receipt matching still requires a unique role, employer, and submission time.
