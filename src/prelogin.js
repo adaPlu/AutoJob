@@ -108,10 +108,11 @@ async function defaultPrompt(message) {
   try{return await rl.question(message);}finally{rl.close();}
 }
 
-export async function runPreLogin({context,config={},root,ask=defaultPrompt,logger=console}) {
+export async function runPreLogin({context,config={},root,ask=defaultPrompt,logger=console,onAwaitReady=()=>{}}) {
   const settings=config.preLogin||{};
   const plan=loginPlan(config);
   if(settings.enabled===false) return {enabled:false,blockedSources:[],report:null,proceed:true,plan};
+  if(ask===defaultPrompt && !process.stdin.isTTY)throw new Error('PRELOGIN NEEDS INTERACTIVE TERMINAL: open START_ALL.bat in a visible console.');
   logger.log(`\n========== JOB-SITE LOGIN CHECK ==========`);
   logger.log(`Opening ${plan.accounts.length} account site(s) in the dedicated Chrome profile BEFORE searching.`);
   logger.log(`${plan.publicSites.length} sites use public listings (no login required).`);
@@ -146,6 +147,7 @@ export async function runPreLogin({context,config={},root,ask=defaultPrompt,logg
   logger.log('\nLog in to every account site you use. When finished, return to this terminal.');
   let response;
   try{
+    onAwaitReady();
     response=(await ask('Type READY and press Enter to check sessions and begin job searching (or CANCEL to stop): ')).trim().toUpperCase();
   }catch(error){
     for(const o of opened) await o.page?.close().catch(()=>{});

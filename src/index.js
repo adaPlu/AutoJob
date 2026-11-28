@@ -55,16 +55,40 @@ if (onlyPlan || onlyPlanSummary) {
   process.exit(0);
 }
 
+// Keep the last completed summary intact, but expose this invocation's state
+// even when Chrome/prelogin fails before discovery starts.
+const statusFile=path.join(root,'outbox','current-run-status.json');
+const startedAt=new Date().toISOString();
+let runStage='starting',runDetail='',runFinished=false;
+function runStatus(stage,detail='',metrics={}){
+  if(onlyPreLogin)return;
+  runStage=stage;runDetail=detail;
+  fs.mkdirSync(path.dirname(statusFile),{recursive:true});
+  const tmp=statusFile+'.'+process.pid+'.tmp';
+  fs.writeFileSync(tmp,JSON.stringify({pid:process.pid,startedAt,updatedAt:new Date().toISOString(),stage,detail,...metrics},null,2));
+  fs.renameSync(tmp,statusFile);
+}
+function finishStatus(stage,detail='',metrics={}){
+  runStatus(stage,detail,metrics);runFinished=true;
+}
+runStatus('connecting-chrome');
+process.on('exit',code=>{
+  if(!runFinished&&!onlyPreLogin){
+    try{finishStatus('interrupted',runStage+': '+runDetail+' (exit '+code+')');}catch{}
+  }
+});
 let browser,context;
 try{const { connectChrome } = await import('./browser.js'); ({browser,context}=await connectChrome(config.chromeCdpUrl||'http://127.0.0.1:9222'));}
-catch(error){console.error('Cannot connect to Chrome. Run START_CHROME.bat first:',error?.message||error);process.exit(1);}
+catch(error){console.error('Cannot connect to Chrome. Run START_CHROME.bat first:',error?.message||error);finishStatus('startup-failed','Chrome connection: '+String(error?.message||error));process.exit(1);}
 
 let loginStage;
 try {
-  loginStage=await runPreLogin({context,config,root});
-  if(!loginStage.proceed){await browser.close().catch(()=>{});process.exit(2);}
+  runStatus('opening-login-sites');
+  loginStage=await runPreLogin({context,config,root,onAwaitReady:()=>runStatus('waiting-for-ready','Complete sign-ins in Chrome and type READY in the AutoJob window.')});
+  if(!loginStage.proceed){finishStatus('login-canceled-or-blocked','Login stage did not authorize discovery.');await browser.close().catch(()=>{});process.exit(2);}
 } catch(error) {
   console.error(`PRE-LOGIN FAILED: ${error.message||error}`);
+  finishStatus('startup-failed','Prelogin: '+String(error.message||error));
   await browser.close().catch(()=>{});
   process.exit(2);
 }
@@ -104,10 +128,13 @@ try {
   const { acquireSearchTab }=await import('./browser.js');
   // The AutoJob-owned prelogin tab avoids an unnecessary Chrome Target.createTarget
   // at precisely the stage that previously exhausted the browser.
+  runStatus('opening-search-tab');
   searchPage=await acquireSearchTab(context,loginStage);
+  runStatus('searching');
 } catch(error) {
   const message=String(error?.message||error);
   console.error(`CHROME STARTUP FAILED: ${message}`);
+  finishStatus('startup-failed',message);
   console.error('No job pages were inspected and no application was submitted in this run.');
   // Preserve previous application history, but never show a stale previous run
   // as the result of this failed startup.
@@ -168,6 +195,7 @@ async function attempt(job){
     ['submitted-confirmed','submitted-pending-receipt','submit-clicked-unverified','submission-failed'].includes(result.status);
   budget.record({applicationStarted:started});
   processed=budget.inspected;
+  runStatus('searching','',{jobsProcessed:processed,applicationAttempts:budget.applicationAttempts,searches});
   if(started) applicationAttemptsBySource[job.source||'unknown']=(applicationAttemptsBySource[job.source||'unknown']||0)+1;
   switch(result.status){
     case 'submitted-confirmed':counts.confirmed++;break;
@@ -240,6 +268,7 @@ try {
     let sourceCount=sourceCounts.get(source)||0;
     if(sourceCount>=maxSourceJobs)continue;
     searches++;
+    runStatus('searching',source,{jobsProcessed:processed,applicationAttempts:budget.applicationAttempts,searches});
     browserSearchesBySource[source]=(browserSearchesBySource[source]||0)+1;
     console.log(`\nSearching ${source}: ${query} (${searches}/${maxSearches})`);
     let found=[];
@@ -274,6 +303,7 @@ try {
     sourceCounts.set(source,sourceCount);
   }
 } finally {
+  runStatus('reconciling-receipts','',{jobsProcessed:processed,applicationAttempts:budget.applicationAttempts,searches});
   await settleWithin(searchPage.close().catch(()=>{}),5000);
   await settleWithin(browser.close().catch(()=>{}),5000);
   let gmailSummary={status:'disabled',totalEmailConfirmed:0,newlyEmailConfirmed:0};
@@ -295,6 +325,7 @@ try {
     logPath,ledgerFile,evidenceDirectory:path.join(outboxDir,'verification')};
   fs.mkdirSync(outboxDir,{recursive:true});
   fs.writeFileSync(path.join(outboxDir,'last-run-summary.json'),JSON.stringify(summary,null,2));
+  finishStatus('summary-saved','',{jobsProcessed:processed,applicationAttempts:budget.applicationAttempts,searches});
   console.log(`\n============= RUN RESULTS =============\nPostings inspected: ${processed}/${budget.inspectionLimit}\nApplication workflows started: ${budget.applicationAttempts}/${maxJobs}\nEmployer email-confirmed submissions (SUCCESS): ${gmailSummary.totalEmailConfirmed??'Not checked'}\nGmail verification: ${gmailSummary.status}\nBrowser-verified (not employer email): ${counts.confirmed}\nSubmitted, awaiting second proof: ${counts.pendingReceipt}\nSubmit attempted, outcome unknown: ${counts.unverified}\nReview/blockers: ${counts.needsReview+counts.blocked+counts.loginRequired}\nTimed-out items: ${timeouts} (skipped)\nOther outcomes: ${counts.other+counts.failed+counts.errors+counts.invalidJob+counts.alreadyApplied}\nFeeds loaded: ${feedsLoaded}; feed candidates: ${feedLinks}\nBrowser searches: ${searches}; browser candidates: ${browserLinks}\nAccount sites enabled: ${(loginStage.report?.autoEnabled||[]).join(', ')||'(prelogin disabled)'}\nSites paused for sign-in/security challenge: ${[...blockedSources].join(', ')||'none'}\nJob-specific cover letters generated: ${coverLettersGenerated}\nSimplify Start Application clicks: ${simplifyStartClicks}; autofill clicks: ${simplifyClicks}; jobs using Simplify: ${simplifyUsed} (not verified submissions)\nLog: ${logPath}\nProof: ${path.join(outboxDir,'verification')}\n=======================================`);
   if(!processed) console.warn('No applications were opened. Check sign-in, search source results, strict filters, or put direct links in config.jobUrls.');
 }
