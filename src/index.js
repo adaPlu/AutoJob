@@ -63,10 +63,23 @@ let runStage='starting',runDetail='',runFinished=false;
 function runStatus(stage,detail='',metrics={}){
   if(onlyPreLogin)return;
   runStage=stage;runDetail=detail;
-  fs.mkdirSync(path.dirname(statusFile),{recursive:true});
+  // Windows readers/antivirus may temporarily lock the destination. Telemetry
+  // must never abort an application or prevent the manual READY prompt.
   const tmp=statusFile+'.'+process.pid+'.tmp';
-  fs.writeFileSync(tmp,JSON.stringify({pid:process.pid,startedAt,updatedAt:new Date().toISOString(),stage,detail,...metrics},null,2));
-  fs.renameSync(tmp,statusFile);
+  try{
+    fs.mkdirSync(path.dirname(statusFile),{recursive:true});
+    fs.writeFileSync(tmp,JSON.stringify({pid:process.pid,startedAt,updatedAt:new Date().toISOString(),stage,detail,...metrics},null,2));
+    for(let n=0;n<5;n++){
+      try{fs.renameSync(tmp,statusFile);return;}
+      catch(error){
+        if(!['EPERM','EACCES','EBUSY'].includes(error.code)||n===4)throw error;
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,50*(n+1));
+      }
+    }
+  }catch(error){
+    console.warn('Run-status telemetry unavailable: '+String(error.code||error.message));
+    try{fs.unlinkSync(tmp);}catch{}
+  }
 }
 function finishStatus(stage,detail='',metrics={}){
   runStatus(stage,detail,metrics);runFinished=true;
