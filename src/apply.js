@@ -9,6 +9,8 @@ import { trySimplifyAutofill, trySimplifyStartApplicationOnPages, simplifySettin
 import { handleSiteAcknowledgements } from './acknowledgements.js';
 import { collectScreeningReview } from './screening-questions.js';
 import { fillCoverLetterFields } from './cover-letter.js';
+import { shouldSkipLowFit, tailorResume } from './resume-tailoring.js';
+import { possibleDuplicate, employerFromPostingUrl } from './job-identity.js';
 import { CONFIRMATION_TEXT, FAILURE_TEXT, CHALLENGE_TEXT,
   matchEvidence, confirmationUrl, classifyEvidence } from './verification.js';
 
@@ -292,19 +294,25 @@ export async function processJob({context,job,config,profile,resumePath,outboxDi
     await clearNotices(basePage);
     const original=await pageText(basePage);
     const meta=await getMeta(basePage,original);
-    Object.assign(result,{company:String(job.company||meta.company||'').slice(0,120),title:meta.title,work_mode:workMode(original)});
+    Object.assign(result,{company:String(employerFromPostingUrl(basePage.url())||job.company||meta.company||'').slice(0,120),title:meta.title,work_mode:workMode(original)});
     // Reject listing pages, generic headings and unrelated occupations BEFORE clicking Apply.
     if ((!isJobUrl(basePage.url(),job.source) && !await applicationFormRoot(basePage)) || !plausibleRoleTitle(meta.title,config)) {
       result.status='skipped-not-individual-job';result.blocker='Not a validated individual software/AI job posting';return result;
     }
     result.fit_score=computeFitScore(`${meta.title} ${original.slice(0,14000)}`,config);
-    if(result.fit_score < (config.minFitScore??0)) {result.status='skipped-low-fit';result.blocker=`Actual posting score ${result.fit_score} below minimum ${config.minFitScore}`;return result;}
+    if(shouldSkipLowFit(result.fit_score,config)) {result.status='skipped-low-fit';result.blocker=`Actual posting score ${result.fit_score} below minimum ${config.minFitScore}`;return result;}
     if (config.strictRemote && !looksRemoteEnough(original)) {result.status='skipped-not-clearly-remote';return result;}
     if (classificationFromApplication(original)==='blocked') {result.status='blocked';result.blocker='Anti-bot challenge on posting';return result;}
     if (await isAlreadyApplied(basePage)) {result.status='already-applied';result.verification_evidence='Posting already indicated applied before this run';return result;}
 
+    const duplicate=possibleDuplicate({url:job.url,company:result.company,title:result.title},ledgerFile);
+    if(duplicate){result.status='needs-review';result.blocker='Possible duplicate of protected application: '+duplicate.url;return result;}
+    const resumeVariant=tailorResume({resumePath,config,profile,job:{url:job.url,title:result.title},postingText:original,outboxDir});
+    resumePath=resumeVariant.path;
+    if(config.tailorResume===true) progress(resumeVariant.tailored?'resume-tailored':'resume-original-fallback');
     fs.mkdirSync(outboxDir,{recursive:true});
-    const brief=[`# ${meta.title}${meta.company?` — ${meta.company}`:''}`,'',`Source: ${job.source}`,`URL: ${job.url}`,`Fit score: ${fitScore}`,'','## Tailoring brief',
+    const brief=[`# ${meta.title}${meta.company?` — ${meta.company}`:''}`,'',`Source: ${job.source}`,`URL: ${job.url}`,`Fit score: ${result.fit_score}`,'','## Tailoring brief',
+      'Resume: '+(resumeVariant.tailored?'Tailored PDF ('+resumeVariant.matchedSkills.join(', ')+')':'Original ('+resumeVariant.reason+')'),
       `Supported skills appearing in posting: ${(profile.skills||[]).filter(s=>original.toLowerCase().includes(s.toLowerCase())).join(', ')||'No exact profile-skill matches detected.'}`,
       '', '## Job text snapshot', original.slice(0,10000)].join('\n');
     fs.writeFileSync(path.join(outboxDir,`${slug(meta.company)}-${slug(meta.title)}-${hashJob(job.url)}.md`),brief);
@@ -463,6 +471,8 @@ export async function processJob({context,job,config,profile,resumePath,outboxDi
         checkActive();
         if(await stopAtProfile(page,form))return result;
         // Write-ahead record survives a crash between clicking Submit and CSV append.
+        const lateDuplicate=possibleDuplicate({url:job.url,company:result.company,title:result.title},ledgerFile);
+        if(lateDuplicate){result.status='needs-review';result.blocker='Possible duplicate before submit: '+lateDuplicate.url;return result;}
         updateLedger(ledgerFile,job.url,'submit-attempted',{company:result.company,title:result.title,submitButton:result.submitButton});
         writeAhead=true;
         checkActive();

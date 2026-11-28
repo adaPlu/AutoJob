@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {findApplicationScope,fillApplicationScope,inspectApplicationResume,isAccountProfilePage} from '../src/forms.js';
+import {findApplicationScope,fillApplicationScope,inspectApplicationResume,isAccountProfilePage,getAction} from '../src/forms.js';
 
 const browserTest=(name,run)=>test(name,{skip:process.env.RUN_BROWSER_TESTS!=='1'},async()=>{
   const {chromium}=await import('playwright-core');
@@ -198,4 +198,24 @@ browserTest('late Jobicy profile redirect after initial application form is dete
     context.newPage=originalNewPage;
     fs.rmSync(folder,{recursive:true,force:true});
   }
+});
+
+
+browserTest('Ashby sibling submit is scoped to the real application container',async page=>{
+ const url='https://jobs.ashbyhq.com/fixture/123/application';
+ await page.route('**/*',route=>route.fulfill({contentType:'text/html',body:
+  '<button>Submit Application</button><div id="form"><div class="ashby-application-form-container">'+
+  '<label>First Name<input name="first-name"></label><label>Email<input name="email"></label>'+
+  '<label>Resume<input type="file" name="resume"></label></div><button id="real">Submit Application</button></div>'}));
+ await page.goto(url);
+ const scope=await findApplicationScope(page);
+ assert.ok(scope);
+ const button=await getAction(scope.root,[/^submit application$/i]);
+ assert.equal(await button.getAttribute('id'),'real');
+});
+browserTest('Jobright listing with unrelated search/profile fields is not an employer application',async page=>{
+ await page.route('**/*',route=>route.fulfill({contentType:'text/html',body:
+ '<h1>Software Engineer</h1><input name="search"><input name="first-name"><input name="email"><button>Apply Now</button>'}));
+ await page.goto('https://jobright.ai/jobs/info/fixture');
+ assert.equal(await findApplicationScope(page),null);
 });

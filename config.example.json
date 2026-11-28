@@ -9,6 +9,8 @@
   "maxJobsPerRun": 200,
   "maxJobsPerSource": 12,
   "minFitScore": 2,
+  "skipLowFit": false,
+  "tailorResume": true,
   "searchQueries": [
     "software engineer remote",
     "junior software engineer remote",

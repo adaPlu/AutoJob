@@ -6,11 +6,12 @@ import path from 'node:path';
 import {readLog,appendLog,ensureLog} from './log.js';
 import {normalizeUrl} from './discover.js';
 import {ledgerPath,updateLedger} from './submission-ledger.js';
+import {employerFromPostingUrl} from './job-identity.js';
 import {loadGmailOAuthClient,listGmailAccounts,authorizedToken,gmailMessages,gmailMessage} from './gmail-client.js';
 
 const SUBMITTED=new Set(['submitted-confirmed','submitted-verified','submitted-pending-receipt','submit-clicked-unverified','submission-unverified']);
 const SUCCESS='submitted-email-confirmed';
-const POSITIVE=/\b(?:thank(?:s| you)(?: so much)? for (?:applying|your application)|application (?:was|has been|is) (?:successfully )?(?:received|submitted)|application received|we (?:have )?received your application|we received your application|we(?:'|’)ve received your application|application (?:confirmation|acknowledg(?:e)?ment))\b/i;
+const POSITIVE=/\b(?:thank(?:s| you)(?: so much)? for (?:applying|your application)|application (?:was|has been|is) (?:successfully )?(?:received|submitted)|application received|we (?:have )?received your application|we received your application|we(?:'|’)ve received your application|application (?:confirmation|acknowledg(?:e)?ment)|(?:we have |we )successfully received your resume)\b/i;
 const NEGATIVE=/\b(?:application sent to|forwarded your application|job alert|jobs you might like|new jobs|recommended jobs|incomplete application|finish your application|your application was not submitted|failed to submit|rejected your application|application withdrawn)\b/i;
 const NON_JOBS=/\b(?:credit card application|mortgage application|loan application|rental application|insurance application)\b/i;
 const COMMON=new Set(['the','and','for','from','company','corp','corporation','inc','llc','ltd','limited','technologies','technology','software','solutions','group','systems','careers','jobs','team','your','application','thanks','thank','you','apply']);
@@ -38,7 +39,7 @@ export function awaitingReceiptJobs(rows){
     if(!url)continue;
     let state=grouped.get(url);
     if(!state){state={url,company:'',title:'',timestamp:'',submissions:[],confirmed:false};grouped.set(url,state);}
-    if(row.company)state.company=row.company;
+    if(row.company)state.company=employerFromPostingUrl(url)||row.company;
     if(row.title)state.title=row.title;
     if(status===SUCCESS)state.confirmed=true;
     if(SUBMITTED.has(status)){

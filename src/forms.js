@@ -64,6 +64,12 @@ export async function findApplicationScope(page) {
   let best = null;
   for (const frame of page.frames()) {
     if(isAccountProfilePage(frame.url()))continue;
+    // Ashby's React form has its final button beside, not inside, the field container.
+    // The captured ATS markup has both under div#form; require that exact host and structure.
+    if(/^https:\/\/jobs\.ashbyhq\.com\//i.test(frame.url())){
+      const root=frame.locator('div#form').filter({has:frame.locator('.ashby-application-form-container')});
+      if(await root.count()===1 && await scopeScore(root)>=0)return {root,frame,score:1000};
+    }
     const candidates=frame.locator(SCOPES);
     const n=Math.min(40,await candidates.count().catch(()=>0));
     for(let i=0;i<n;i++) {
@@ -74,7 +80,7 @@ export async function findApplicationScope(page) {
     // Workday and some React ATS render fields directly in the body.
     const body=frame.locator('body');
     const bodyScore=await scopeScore(body);
-    if (!best && bodyScore>=0) best={root:body,frame,score:bodyScore};
+    if (!best && bodyScore>=0 && !/^https:\/\/(?:www\.)?jobright\.ai\//i.test(frame.url())) best={root:body,frame,score:bodyScore};
   }
   return best;
 }
