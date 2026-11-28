@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {findApplicationScope,fillApplicationScope,inspectApplicationResume,isAccountProfilePage,getAction} from '../src/forms.js';
+import {findApplicationScope,fillApplicationScope,inspectApplicationResume,isAccountProfilePage,getAction,getRequiredBlockers} from '../src/forms.js';
 
 const browserTest=(name,run)=>test(name,{skip:process.env.RUN_BROWSER_TESTS!=='1'},async()=>{
   const {chromium}=await import('playwright-core');
@@ -218,4 +218,33 @@ browserTest('Jobright listing with unrelated search/profile fields is not an emp
  '<h1>Software Engineer</h1><input name="search"><input name="first-name"><input name="email"><button>Apply Now</button>'}));
  await page.goto('https://jobright.ai/jobs/info/fixture');
  assert.equal(await findApplicationScope(page),null);
+});
+
+
+browserTest('Ashby mixed media resume field waits for exact completed attachment and ignores parser and photo',async page=>{
+ const os=await import('node:os');
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'ashby-upload-'));
+ const resume=path.join(dir,'tailored-fixture.pdf');fs.writeFileSync(resume,'%PDF-1.4 fixture');
+ try{
+  await page.route('**/*',route=>route.fulfill({contentType:'text/html',body:
+   '<div id="form"><input type="file" id="parser" accept=".pdf"><div class="ashby-application-form-container">'+
+   '<label>Name<input name="name"></label><label>Email<input name="email"></label>'+
+   '<div class="ashby-application-form-input-file"><label for="_systemfield_resume">Resume</label>'+
+   '<input id="_systemfield_resume" type="file" required accept="application/pdf,.pdf,image/*,video/*">'+
+   '<p class="ashby-application-form-input-file-item-name">original.pdf</p>'+
+   '<button class="ashby-application-form-input-file-dropzone-upload">Replace</button></div>'+
+   '<label>Profile Photo<input type="file" id="photo" accept="image/*"></label></div><button>Submit Application</button></div>'+
+   '<script>const input=document.querySelector("#_systemfield_resume");input.addEventListener("change",()=>{const name=input.files[0].name;const item=document.querySelector(".ashby-application-form-input-file-item-name");const replace=document.querySelector(".ashby-application-form-input-file-dropzone-upload");item.textContent=name;replace.disabled=true;item.insertAdjacentHTML("beforeend",\'<span class="loadingSvg"></span>\');input.value="";setTimeout(()=>{item.textContent=name;replace.disabled=false},600)});</script>'}));
+  await page.goto('https://jobs.ashbyhq.com/fixture/123/application');
+  const {root}=await findApplicationScope(page);
+  assert.equal((await inspectApplicationResume(root,resume)).resumeInfo.verified,false);
+  assert.ok((await getRequiredBlockers(root,resume)).some(x=>x.includes('Upload:')));
+  const r=await fillApplicationScope({root,profile:{fullName:'Taylor Sample',email:'taylor@example.test'},config:{},resumePath:resume});
+  assert.equal(r.resumeInfo.verified,true,JSON.stringify(r));
+  assert.equal((await inspectApplicationResume(root,resume)).resumeInfo.verified,true);
+  assert.equal((await getRequiredBlockers(root,resume)).some(x=>x.includes('Upload:')),false);
+  assert.deepEqual(await page.locator('#parser,#photo').evaluateAll(els=>els.map(e=>e.files.length)),[0,0]);
+  await page.locator('.ashby-application-form-input-file-dropzone-upload').evaluate(e=>e.disabled=true);
+  assert.equal((await inspectApplicationResume(root,resume)).resumeInfo.verified,false);
+ }finally{fs.rmSync(dir,{recursive:true,force:true});}
 });

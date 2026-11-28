@@ -2,7 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { hashJob, updateLedger } from './submission-ledger.js';
-import { plausibleRoleTitle, postingRemoteStatus, classificationFromApplication } from './eligibility.js';
+import { plausibleRoleTitle, postingRemoteStatus, classificationFromApplication, foreignLocationRestriction } from './eligibility.js';
 import { isJobUrl, fitScore as computeFitScore } from './discover.js';
 import { findApplicationScope, fillApplicationScope, inspectApplicationResume, getRequiredBlockers, getLegalConsentBlockers, formFingerprint, getAction, isAccountProfilePage, isProfileRedirect } from './forms.js';
 import { trySimplifyAutofill, trySimplifyStartApplicationOnPages, simplifySettings } from './simplify-copilot.js';
@@ -60,10 +60,13 @@ const normalizeEvidence = (s) => String(s || '').replace(/\s+/g,' ').trim().slic
 
 async function clickByNames(page, patterns, kinds=['button','link']) {
   for (const p of patterns) for (const kind of kinds) {
-    const loc = page.getByRole(kind, {name:p}).first();
-    if (!(await loc.count().catch(()=>0)) || !(await loc.isVisible().catch(()=>false))) continue;
-    try { await loc.click({ timeout:7500 }); return {clicked:true, label:normalizeEvidence(await loc.innerText().catch(()=>''))}; }
-    catch { /* try other recognizable controls */ }
+    const matches=page.getByRole(kind,{name:p});
+    for(let i=0,n=Math.min(12,await matches.count().catch(()=>0));i<n;i++){
+      const loc=matches.nth(i);
+      if(!await loc.isVisible().catch(()=>false)||!await loc.isEnabled().catch(()=>false))continue;
+      try { await loc.click({ timeout:7500 }); return {clicked:true, label:normalizeEvidence(await loc.innerText().catch(()=>''))}; }
+      catch { /* try other recognizable controls */ }
+    }
   }
   return {clicked:false,label:''};
 }
@@ -302,6 +305,8 @@ export async function processJob({context,job,config,profile,resumePath,outboxDi
     result.fit_score=computeFitScore(`${meta.title} ${original.slice(0,14000)}`,config);
     if(shouldSkipLowFit(result.fit_score,config)) {result.status='skipped-low-fit';result.blocker=`Actual posting score ${result.fit_score} below minimum ${config.minFitScore}`;return result;}
     if (config.strictRemote && !looksRemoteEnough(original)) {result.status='skipped-not-clearly-remote';return result;}
+    const foreign=foreignLocationRestriction(result.title,original,profile);
+    if(config.strictRemote&&foreign){result.status='skipped-not-clearly-remote';result.blocker='Explicit foreign location restriction: '+foreign;return result;}
     if (classificationFromApplication(original)==='blocked') {result.status='blocked';result.blocker='Anti-bot challenge on posting';return result;}
     if (await isAlreadyApplied(basePage)) {result.status='already-applied';result.verification_evidence='Posting already indicated applied before this run';return result;}
 
@@ -330,7 +335,7 @@ export async function processJob({context,job,config,profile,resumePath,outboxDi
     for(let hop=0;!form && hop<3;hop++){
       checkActive();
       await clearNotices(landing);
-      const apply=await clickByNames(landing,[/^easy apply$/i,/^apply now$/i,/^apply$/i,/^apply for this job$/i,/^start application$/i,/^apply on company (?:site|website)$/i,/^continue to application$/i,/^apply on (?:external|company) site$/i,/^apply for (?:this|the) position$/i,/^apply to (?:this|the) (?:job|position)$/i,/^apply with linkedin$/i,/^apply using (?:resume|profile)$/i,/^start (?:your )?application$/i]);
+      const apply=await clickByNames(landing,[/^easy apply$/i,/^apply now(?: arr-right)?$/i,/^apply$/i,/^apply for this job$/i,/^start application$/i,/^apply on company (?:site|website)$/i,/^continue to application$/i,/^apply on (?:external|company) site$/i,/^apply for (?:this|the) position$/i,/^apply to (?:this|the) (?:job|position)$/i,/^apply with linkedin$/i,/^apply using (?:resume|profile)$/i,/^start (?:your )?application$/i]);
       if(!apply.clicked){result.status='needs-review';result.blocker=`No application button found at ${landing.url()}`;return result;}
       // An Apply click may redirect to a job-board profile editor instead of an employer application.
       // Count the workflow only once a genuine applicant form is identified.
@@ -355,12 +360,14 @@ export async function processJob({context,job,config,profile,resumePath,outboxDi
       if (!page || page.isClosed()) {result.status='needs-review';result.blocker='Application window closed';return result;}
       await clearNotices(page);
       const text=await pageText(page);
+      const foreign=foreignLocationRestriction(result.title,text,profile);
+      if(config.strictRemote&&foreign){result.status='skipped-not-clearly-remote';result.blocker='Employer form requires location in '+foreign;return result;}
       const gate=classificationFromApplication(text);
       if (gate) {result.status=gate;result.blocker=gate==='authentication-required'?'Login required in the dedicated Chrome profile':'Human verification required';return result;}
       form=await findApplicationScope(page);
       if(await stopAtProfile(page,form))return result;
       if(!form) {result.status='needs-review';result.blocker='Application form disappeared or moved into unsupported UI';return result;}
-      const before=await getRequiredBlockers(form.root);
+      const before=await getRequiredBlockers(form.root,resumePath);
       if(await stopAtProfile(page,form))return result;
       // Ask the installed Simplify Copilot in-page panel to fill FIRST.
       // Its final submit remains under our form validation + evidence checks.
@@ -411,7 +418,7 @@ export async function processJob({context,job,config,profile,resumePath,outboxDi
       // Workday/Greenhouse may asynchronously parse a résumé and populate more fields.
       await wait(450);
       await clearNotices(page);
-      let blockers=await getRequiredBlockers(form.root);
+      let blockers=await getRequiredBlockers(form.root,resumePath);
       // Resume parsers and custom ATS widgets may reveal extra fields asynchronously.
       // Give newly appearing fields one more safe fill pass before declaring a blocker.
       if (blockers.length && simp.fallbackToBuiltIn && (filled.fills>0 || simplify.clicked)) {
@@ -420,7 +427,7 @@ export async function processJob({context,job,config,profile,resumePath,outboxDi
         result.fieldsFilled += second.fills;
         resumeEverVerified=resumeEverVerified || second.resumeInfo.verified;
         if(resumeEverVerified){result.resume_upload_verified='yes';result.resume_used=resumeName||second.resumeInfo.filename;}
-        blockers=await getRequiredBlockers(form.root);
+        blockers=await getRequiredBlockers(form.root,resumePath);
       }
       // The original Jobicy/Quora failure navigated to /my-profile while
       // the application loop was running. Verify the final destination before
@@ -459,7 +466,7 @@ export async function processJob({context,job,config,profile,resumePath,outboxDi
         const preSubmitText=await pageText(page);
         if (CHALLENGE_TEXT.test(preSubmitText)) {result.status='blocked';result.blocker='Human verification required';return result;}
         // Never submit when HTML5 validation or unresolved required items remain.
-        const finalBlockers=await getRequiredBlockers(form.root);
+        const finalBlockers=await getRequiredBlockers(form.root,resumePath);
         if(finalBlockers.length){result.status='needs-review';result.blocker=`Before submit: ${finalBlockers.join('; ')}`;await saveReviewQuestions(form.root);return result;}
         const beforeSubmit=new Map();
         for (const openPage of pages.filter(p=>!p.isClosed())) beforeSubmit.set(openPage,{
@@ -484,7 +491,7 @@ export async function processJob({context,job,config,profile,resumePath,outboxDi
         await wait(650);
         // A blocked click or server validation error is NOT a submission.
         const immediateScope=await findApplicationScope(activePage(pages,page));
-        const clickBlockers=immediateScope ? await getRequiredBlockers(immediateScope.root) : [];
+        const clickBlockers=immediateScope ? await getRequiredBlockers(immediateScope.root,resumePath) : [];
         if(clickBlockers.length && !confirmationUrl(activePage(pages,page).url())) {
           result.status='needs-review';
           result.requiredBlockers=clickBlockers;
@@ -547,7 +554,7 @@ export async function processJob({context,job,config,profile,resumePath,outboxDi
       }
       if(!advanced){
         const root=(await findApplicationScope(activePage(pages,page)))?.root;
-        const errors=root ? await getRequiredBlockers(root) : [];
+        const errors=root ? await getRequiredBlockers(root,resumePath) : [];
         result.status='needs-review';
         result.blocker=errors.length ? `Next step blocked by validation: ${errors.join('; ')}` : `Application did not advance at step ${step+1}`;
         return result;

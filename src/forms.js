@@ -276,11 +276,41 @@ async function resumeInputs(root) {
     // A label directly associated with a file input overrides unrelated text
     // in a shared wrapper containing both Resume and Cover Letter controls.
     if(isCoverLetterLabel(x.direct) || negative.test(x.direct))return false;
-    if(/image\/|(?:^|[,\s])\.png|\.jpe?g|\.webp/i.test(x.accept))return false;
+    // Mixed document/media accept lists are normal on Ashby. Exclude only
+    // media-only controls; explicit resume labels still take precedence.
+    const documentAccepted=/(?:\.pdf|application\/pdf|\.docx?\b|application\/msword|officedocument|\.rtf|\.txt|\*\/\*)/i.test(x.accept);
+    if(!documentAccepted && /image\/|video\/|audio\/|(?:^|[,\s])\.png|\.jpe?g|\.webp/i.test(x.accept))return false;
     if(isResumeLabel(x.direct))return true;
     return !negative.test(x.description) && (isResumeLabel(x.description) || fields.length===1);
   });
-  return {uploads,fields,suitable};
+  const explicit=suitable.filter(x=>isResumeLabel(x.direct));
+  return {uploads,fields,suitable:explicit.length?explicit:suitable};
+}
+
+// Ashby consumes the native File and renders its own attachment state.
+// A filename alone is insufficient while its upload spinner/error is present.
+async function ashbyResumeAttached(el,filename){
+  if(!filename)return false;
+  return el.evaluate((e,name)=>{
+    if(e.ownerDocument.location.hostname!=='jobs.ashbyhq.com'||e.id!=='_systemfield_resume')return false;
+    const box=e.closest('.ashby-application-form-input-file');
+    if(!box||box.querySelector('.loadingSvg,[aria-busy="true"],[role="alert"],[class*="error" i]'))return false;
+    const replace=box.querySelector('.ashby-application-form-input-file-dropzone-upload');
+    if(!replace||replace.disabled)return false;
+    const item=box.querySelector('.ashby-application-form-input-file-item-name');
+    return !!item && item.getClientRects().length>0 && item.textContent.trim()===name;
+  },filename).catch(()=>false);
+}
+async function verifyResumeInput(el,filename,{waitForUpload=false}={}){
+  const ashby=await el.evaluate(e=>e.ownerDocument.location.hostname==='jobs.ashbyhq.com'&&e.id==='_systemfield_resume').catch(()=>false);
+  if(!ashby)return el.evaluate((e,name)=>[...(e.files||[])].some(f=>f.name===name),filename).catch(()=>false);
+  const until=Date.now()+(waitForUpload?12000:0);
+  do{
+    if(await ashbyResumeAttached(el,filename))return true;
+    if(Date.now()>=until)break;
+    await new Promise(resolve=>setTimeout(resolve,350));
+  }while(true);
+  return false;
 }
 
 export async function fillApplicationScope({root,profile,config,resumePath}) {
@@ -344,9 +374,9 @@ export async function fillApplicationScope({root,profile,config,resumePath}) {
           !(ext==='.docx' && accepts.includes('application/vnd.openxmlformats-officedocument.wordprocessingml.document')))continue;
       try{
         const existing=await el.evaluate(e=>[...(e.files||[])].map(f=>f.name));
-        const uploadedNow=!existing.includes(basename);
+        const uploadedNow=!existing.includes(basename) && !await verifyResumeInput(el,basename);
         if(uploadedNow)await el.setInputFiles(resumePath,{timeout:6500});
-        const verified=await el.evaluate((e,name)=>[...(e.files||[])].some(f=>f.name===name),basename);
+        const verified=await verifyResumeInput(el,basename,{waitForUpload:true});
         if(verified){selectedResume=true;if(uploadedNow)fills++;break;}
       }catch{}
     }
@@ -371,7 +401,7 @@ export async function getLegalConsentBlockers(root) {
 
 // Respect native validity, explicit required indicators and server-returned errors.
 // A missing answer is a review item, not a reason to lie or click Submit blindly.
-export async function getRequiredBlockers(root) {
+export async function getRequiredBlockers(root,resumePath='') {
   const missing=[];
   const controls=root.locator('input[required],textarea[required],select[required],[aria-required="true"]');
   const seenRadio=new Set();
@@ -390,7 +420,10 @@ export async function getRequiredBlockers(root) {
       const checked=await root.locator('input[type="radio"]').evaluateAll((els,name)=>els.some(x=>x.name===name && x.checked),item.name).catch(()=>false);
       if(!checked) missing.push(`Radio: ${item.groupQuestion||item.label}`);
     } else if(item.type==='checkbox' && !item.checked) missing.push(item.groupQuestion?`Unanswered checkbox group: ${item.groupQuestion}`:`Agreement/checkbox: ${item.label}`);
-    else if(item.type==='file' && !item.files) missing.push(`Upload: ${item.label}`);
+    else if(item.type==='file') {
+      const ashby=await el.evaluate(e=>e.ownerDocument.location.hostname==='jobs.ashbyhq.com'&&e.id==='_systemfield_resume').catch(()=>false);
+      if(ashby ? !await ashbyResumeAttached(el,resumePath?path.basename(resumePath):'') : !item.files)missing.push(`Upload: ${item.label}`);
+    }
     else if(item.type!=='checkbox' && item.type!=='radio' && (!compact(item.value)||!item.valid)) missing.push(`${item.label}${item.validationMessage?`: ${item.validationMessage}`:''}`);
   }
   const ariaGroups=root.locator('[role="radiogroup"][aria-required="true"]');
@@ -443,6 +476,9 @@ export async function getAction(root, patterns) {
 export async function inspectApplicationResume(root,resumePath) {
   const base=resumePath?path.basename(resumePath):'';
   const inputs=await resumeInputs(root);
-  const verified=!!base && inputs.suitable.some(x=>x.files.includes(base));
+  let verified=false;
+  if(base)for(const item of inputs.suitable){
+    if(await verifyResumeInput(inputs.uploads.nth(item.index),base)){verified=true;break;}
+  }
   return {fills:0,resumeInfo:{hasFileInput:inputs.suitable.length>0,verified,filename:verified?base:''}};
 }
