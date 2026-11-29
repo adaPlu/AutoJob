@@ -111,6 +111,11 @@ async function defaultPrompt(message) {
 export async function runPreLogin({context,config={},root,ask=defaultPrompt,logger=console,onAwaitReady=()=>{}}) {
   const settings=config.preLogin||{};
   const plan=loginPlan(config);
+  // Remote OK public discovery can redirect applicants to a worker account.
+  if(settings.requireOperatorReadiness&&(config.sources||[]).includes('remoteok')){
+    plan.accounts.push({source:'remoteok',label:'Remote OK worker account',url:'https://remoteok.com/'});
+    plan.publicSites=plan.publicSites.filter(s=>s!=='remoteok');
+  }
   if(settings.enabled===false) return {enabled:false,blockedSources:[],report:null,proceed:true,plan};
   if(ask===defaultPrompt && !process.stdin.isTTY)throw new Error('PRELOGIN NEEDS INTERACTIVE TERMINAL: open START_ALL.bat in a visible console.');
   logger.log(`\n========== JOB-SITE LOGIN CHECK ==========`);
@@ -148,7 +153,7 @@ export async function runPreLogin({context,config={},root,ask=defaultPrompt,logg
   let response;
   try{
     onAwaitReady();
-    response=(await ask('Type READY and press Enter to check sessions and begin job searching (or CANCEL to stop): ')).trim().toUpperCase();
+    response=(await ask('Type READY and press Enter to check sessions (or CANCEL to stop): ')).trim().toUpperCase();
   }catch(error){
     for(const o of opened) await o.page?.close().catch(()=>{});
     throw error;
@@ -158,7 +163,9 @@ export async function runPreLogin({context,config={},root,ask=defaultPrompt,logg
     logger.warn('Login stage canceled. No job searches or submissions were started.');
     return {enabled:true,proceed:false,blockedSources:[],report:null,plan};
   }
-  const status=[];
+  let status=[];
+  for(;;){
+  status=[];
   for(const item of opened){
     if(item.page && !item.page.isClosed()) await handleSiteAcknowledgements(item.page,config);
     let state=item.page?await getPageSessionState(item.page):'page-unavailable';
@@ -174,6 +181,29 @@ export async function runPreLogin({context,config={},root,ask=defaultPrompt,logg
       : 'PAUSED (page unavailable)';
     status.push({source:item.source,label:item.label,url:safeSiteUrl(item.page?.url?.()||item.url),state,autoSearchEnabled,manuallyAcknowledged:true});
     logger.log(`  ${displayState}: ${item.label}`);
+  }
+  const pending=status.filter(s=>!s.autoSearchEnabled);
+  if(!settings.requireOperatorReadiness)break;
+  if(pending.length){
+    buildReporter(status,config,root);
+    logger.warn('Fix the blocked account tabs before continuing: '+pending.map(x=>x.label).join(', '));
+    const retry=(await ask('Type RECHECK after resolving login/security issues, or CANCEL: ')).trim().toUpperCase();
+    if(retry==='RECHECK')continue;
+    for(const o of opened)await o.page?.close().catch(()=>{});
+    return {enabled:true,proceed:false,blockedSources:pending.map(x=>x.source),report:buildReporter(status,config,root),plan};
+  }
+  const unknown=status.filter(s=>s.state!=='likely-authenticated');
+  if(unknown.length){
+    logger.log('Not automatically verified: '+unknown.map(x=>x.label).join(', '));
+    const confirmation=(await ask('Inspect every listed account in Chrome. Type SESSIONS READY only if all are usable, RECHECK to check again, or CANCEL: ')).trim().toUpperCase();
+    if(confirmation==='RECHECK')continue;
+    if(confirmation!=='SESSIONS READY'){
+      for(const o of opened)await o.page?.close().catch(()=>{});
+      return {enabled:true,proceed:false,blockedSources:[],report:buildReporter(status,config,root),plan};
+    }
+    for(const item of unknown)item.operatorConfirmed=true;
+  }
+  break;
   }
   const blocked=status.filter(s=>!s.autoSearchEnabled).map(s=>s.source);
   const isStrict=settings.requireAllAccountSessions===true;
