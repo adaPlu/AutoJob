@@ -175,3 +175,24 @@ test('mandatory readiness rechecks blocked session and requires confirmation of 
   assert.equal(stage.proceed,true);assert.equal(stage.report.sites[0].operatorConfirmed,true);assert.equal(prompts.length,3);
  }finally{fs.rmSync(root,{recursive:true,force:true});}
 });
+
+
+test('unknown sessions accept READY confirmation and typo does not cancel',async()=>{
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'job-ready-confirm-'));
+ try{
+  const replies=['READY','typo','READY'];
+  const stage=await runPreLogin({context:contextWithStates([{url:'https://www.linkedin.com/feed/',signals:{}}]),root,config:{sources:['linkedin'],preLogin:{requireOperatorReadiness:true,requireAllAccountSessions:true}},ask:async()=>replies.shift(),logger:{log(){},warn(){}}});
+  assert.equal(stage.proceed,true);assert.deepEqual(stage.report.operatorConfirmed,['linkedin']);assert.deepEqual(stage.report.unverified,[]);
+  assert.equal(stage.report.sites[0].state,'authentication-unverified');
+ }finally{fs.rmSync(root,{recursive:true,force:true});}
+});
+test('a timed-out navigation that recovered is not blocked',async()=>{
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'job-ready-recovered-'));
+ try{
+  const ctx=contextWithStates([{url:'https://www.linkedin.com/feed/',signals:{}}]);
+  const newPage=ctx.newPage.bind(ctx);
+  ctx.newPage=async()=>{const p=await newPage();p.goto=async()=>{throw Error('navigation timeout');};return p;};
+  const stage=await runPreLogin({context:ctx,root,config:{sources:['linkedin'],preLogin:{requireOperatorReadiness:true,requireAllAccountSessions:true}},ask:async()=> 'READY',logger:{log(){},warn(){}}});
+  assert.equal(stage.proceed,true);assert.deepEqual(stage.report.blocked,[]);
+ }finally{fs.rmSync(root,{recursive:true,force:true});}
+});

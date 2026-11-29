@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 import { handleSiteAcknowledgements } from './acknowledgements.js';
+import {getPageSessionState} from './session.js';
 const googleSiteSearch = (site, q) =>
   `https://www.google.com/search?q=${encodeURIComponent(`site:${site} ${q}`)}`;
 
@@ -330,8 +331,7 @@ export async function discoverFromSource(page, source, query, limit=15, maxPages
     if(signal?.aborted)throw signal.reason;
     progress(`search-page-${pageNumber+1}`);
     await handleSiteAcknowledgements(page,config);
-    const text=(await page.locator('body').innerText({timeout:5000}).catch(()=>''))||'';
-    if(/captcha|verify you are human|unusual traffic|access denied|robot check/i.test(text)) {
+    if(await getPageSessionState(page)==='human-verification') {
       console.warn(`  ${def.label}: human verification encountered; skip query.`);
       break;
     }
