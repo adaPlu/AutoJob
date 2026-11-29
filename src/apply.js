@@ -37,16 +37,48 @@ export function companyFromAtsUrl(rawUrl) {
   }catch{return '';}
 }
 
-export async function getMeta(page, text='') {
-  const titleTag = await page.title().catch(()=>'');
-  const h1 = await page.locator('h1').first().innerText().catch(()=>'');
-  const title = (h1 || titleTag.split('|')[0].trim() || 'Unknown role').slice(0,160);
-  const og = (await page.locator('meta[property="og:site_name"]').getAttribute('content').catch(()=>null) || '').trim();
-  // Some ATS pages use the generic vendor name in og:site_name. Prefer
-  // the organization account slug for those hosts instead.
-  const distinctOg = /^(?:lever|greenhouse|ashby|workable|smartrecruiters|job portal)$/i.test(og)?'':og;
-  const explicitCompany = text.match(/(?:^|\n)\s*(?:company|organization|employer)\s*:\s*([^\n]{2,80})/im)?.[1]?.trim() || '';
-  return {title, company:(distinctOg || companyFromAtsUrl(page.url()) || explicitCompany).slice(0,120)};
+// iCIMS embeds the actual posting in a same-host, same-requisition iframe.
+function postingFrames(page){
+ const frames=[page.mainFrame()];
+ try{
+  const u=new URL(page.url());
+  if(/\.icims\.com$/i.test(u.hostname)&&/\/jobs\/\d+\//i.test(u.pathname)){
+   for(const f of page.frames().slice(1)){
+    try{const v=new URL(f.url());if(v.hostname===u.hostname&&v.pathname===u.pathname)frames.unshift(f);}catch{}
+   }
+  }
+ }catch{}
+ return frames;
+}
+export async function getMeta(page,text='',config={},source=''){
+ let best=null;
+ const deadline=Date.now()+6500;
+ do{
+  for(const frame of postingFrames(page)){
+   const data=await frame.evaluate(()=>{
+    const visible=e=>e.getClientRects().length>0&&getComputedStyle(e).visibility!=='hidden'&&getComputedStyle(e).display!=='none';
+    const postings=[];
+    const walk=x=>{if(!x||typeof x!=='object')return;if(Array.isArray(x)){x.forEach(walk);return;}if([].concat(x['@type']||[]).includes('JobPosting'))postings.push({title:x.title,company:x.hiringOrganization?.name});if(x['@graph'])walk(x['@graph']);};
+    for(const e of document.querySelectorAll('script[type="application/ld+json"]')){try{walk(JSON.parse(e.textContent));}catch{}}
+    return {titleTag:document.title,h1:[...document.querySelectorAll('h1')].filter(visible).map(e=>e.innerText.trim()).filter(Boolean),postings,bodyText:(document.body?.innerText||'').slice(0,24000),og:document.querySelector('meta[property="og:site_name"]')?.content||''};
+   }).catch(()=>null);
+   if(!data)continue;
+   // Multiple distinct structured postings indicate a listing/related-jobs page;
+   // never pick the first one as the applicant's intended role.
+   const unique=[...new Map(data.postings.filter(x=>typeof x.title==='string').map(x=>[x.title+'|'+x.company,x])).values()];
+   const structured=unique.length===1&&isJobUrl(frame.url(),source)&&[data.bodyText,...data.h1].some(t=>String(t).toLowerCase().includes(unique[0].title.toLowerCase().replace(/^\[remote\]\s*/i,'')))?unique[0]:null;
+   const headings=data.h1.filter(t=>plausibleRoleTitle(t,config));
+   const title=(structured&&plausibleRoleTitle(structured.title,config)?structured.title:headings.length===1?headings[0]:'');
+   const og=/^(?:lever|greenhouse|ashby|workable|smartrecruiters|job portal)$/i.test(data.og)?'':data.og;
+   const company=structured?.company||companyFromAtsUrl(frame.url())||og||text.match(/(?:^|\n)\s*(?:company|organization|employer)\s*:\s*([^\n]{2,80})/im)?.[1]?.trim()||'';
+   if(!best)best={title:(data.h1[0]||data.titleTag.split('|')[0].trim()||'Unknown role').slice(0,160),company:String(company).slice(0,120),validated:false};
+   if(title&&unique.length<=1)return {title:title.slice(0,160),company:String(company).slice(0,120),validated:true,frame};
+  }
+  // Do not wait on a page already showing an explicit login/challenge.
+  if(await applicationGate(page))break;
+  await wait(450);
+ }while(Date.now()<deadline);
+ return best||{title:'Unknown role',company:'',validated:false};
 }
 function workMode(text) {
   if (/\bremote\b/i.test(text)) return 'remote';
@@ -60,17 +92,38 @@ function looksRemoteEnough(text) {
 function slug(s) { return String(s || 'job').toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'').slice(0,55) || 'job'; }
 const normalizeEvidence = (s) => String(s || '').replace(/\s+/g,' ').trim().slice(0,400);
 
-async function clickByNames(page, patterns, kinds=['button','link']) {
-  for (const p of patterns) for (const kind of kinds) {
-    const matches=page.getByRole(kind,{name:p});
-    for(let i=0,n=Math.min(12,await matches.count().catch(()=>0));i<n;i++){
-      const loc=matches.nth(i);
-      if(!await loc.isVisible().catch(()=>false)||!await loc.isEnabled().catch(()=>false))continue;
-      try { await loc.click({ timeout:7500 }); return {clicked:true, label:normalizeEvidence(await loc.innerText().catch(()=>''))}; }
-      catch { /* try other recognizable controls */ }
+export async function clickApplicationEntry(page,patterns,seen=new Set()){
+ const deadline=Date.now()+8500;
+ do{
+  const gate=await applicationGate(page);if(gate)return {clicked:false,label:'',gate};
+  for(const frame of postingFrames(page)){
+   const url=frame.url();
+   const controls=[];
+   if(/^https:\/\/(?:www\.)?jobright\.ai\/jobs\/info\//i.test(url))controls.push(frame.locator('button#apply-now-button-id').filter({hasText:/^\s*apply now\s*$/i}));
+   if(/^https:\/\/jobs\.smartrecruiters\.com\//i.test(url))controls.push(frame.locator('a#st-apply[href*="/oneclick-ui/"]').filter({hasText:/^\s*i['?]m interested\s*$/i}));
+   const names=[...patterns];
+   if(/^https:\/\/www\.ycombinator\.com\/companies\/[^/]+\/jobs\//i.test(url)){
+    controls.push(frame.locator('a[href^="https://account.ycombinator.com/authenticate"]').filter({hasText:/^\s*apply to role(?:\s*[^\w\s])*\s*$/i}));
+    names.unshift(/^apply to role(?:\s*[^\w\s])*\s*$/i);
+   }
+   if(/^https:\/\/jobs\.smartrecruiters\.com\//i.test(url))names.unshift(/^i['?]m interested$/i);
+   for(const name of names)for(const kind of ['button','link'])controls.push(frame.getByRole(kind,{name}));
+   for(const matches of controls){
+    for(let i=0,n=Math.min(8,await matches.count().catch(()=>0));i<n;i++){
+     const loc=matches.nth(i);
+     if(!await loc.isVisible().catch(()=>false)||!await loc.isEnabled().catch(()=>false))continue;
+     // A click exception can be a navigation race. Do not click a second
+     // control blindly; let the caller inspect the resulting destination.
+     const label=normalizeEvidence(await loc.innerText().catch(()=>''));
+     const key=frame.url()+'|'+label.toLowerCase();if(seen.has(key))continue;seen.add(key);
+     try{await loc.click({timeout:5000});return {clicked:true,label};}
+     catch(error){return {clicked:true,label,clickError:normalizeEvidence(error.message)};}
     }
+   }
   }
-  return {clicked:false,label:''};
+  await wait(450);
+ }while(Date.now()<deadline);
+ return {clicked:false,label:''};
 }
 function activePage(all, fallback) { return [...all].reverse().find(p=>!p.isClosed()) || fallback; }
 async function fillByLabel(page, labelRe, value) {
@@ -297,14 +350,15 @@ export async function processJob({context,job,config,profile,resumePath,outboxDi
     checkActive();progress('job-posting-loaded');
     await wait(1200);
     await clearNotices(basePage);
-    const original=await pageText(basePage);
-    const meta=await getMeta(basePage,original);
-    Object.assign(result,{company:String(employerFromPostingUrl(basePage.url())||job.company||meta.company||'').slice(0,120),title:meta.title,work_mode:workMode(original)});
+    let original=await pageText(basePage);
+    const meta=await getMeta(basePage,original,config,job.source);
+    original=meta.frame?await meta.frame.locator('body').innerText({timeout:4500}).catch(()=>original):await pageText(basePage);
+    Object.assign(result,{company:String(employerFromPostingUrl(basePage.url())||meta.company||job.company||'').slice(0,120),title:meta.title,work_mode:workMode(original)});
     const postingGate=await applicationGate(basePage);
     if(postingGate){result.status=postingGate;result.blocker=postingGate==='blocked'?'Anti-bot challenge on posting':'Login required on posting';return result;}
     // Reject listing pages, generic headings and unrelated occupations BEFORE clicking Apply.
-    if ((!isJobUrl(basePage.url(),job.source) && !await applicationFormRoot(basePage)) || !plausibleRoleTitle(meta.title,config)) {
-      result.status='skipped-not-individual-job';result.blocker='Not a validated individual software/AI job posting';return result;
+    if ((!isJobUrl(basePage.url(),job.source) && !await applicationFormRoot(basePage)) || !meta.validated || !plausibleRoleTitle(meta.title,config)) {
+      result.status='skipped-not-individual-job';result.blocker='Posting recognition failed: '+(!isJobUrl(basePage.url(),job.source)?'unexpected landing URL':!meta.validated?'no unique visible or structured role title':'excluded role title')+' ('+meta.title+')';return result;
     }
     result.fit_score=computeFitScore(`${meta.title} ${original.slice(0,14000)}`,config);
     if(shouldSkipLowFit(result.fit_score,config)) {result.status='skipped-low-fit';result.blocker=`Actual posting score ${result.fit_score} below minimum ${config.minFitScore}`;return result;}
@@ -328,17 +382,19 @@ export async function processJob({context,job,config,profile,resumePath,outboxDi
     // Simplify can expose its own "Start Application" control on the job
     // page or in a newly opened application window. Check every tracked
     // window, but only click controls scoped to identifiable Simplify UI.
-    await startSimplifyAcrossPages();
+    if(!['jobicy','jobright','wellfound','remotive','ycombinator','smartrecruiters','icims','workday'].includes(job.source))await startSimplifyAcrossPages();
     let landing=activePage(pages,basePage);
     await landing.waitForLoadState('domcontentloaded',{timeout:7000}).catch(()=>{});
     let form=await findApplicationScope(landing);
     if(await stopAtProfile(landing,form))return result;
     // Job boards frequently open a second apply page/ATS before the actual form.
     // Follow up to three recognizable application CTAs; never click arbitrary Next buttons.
+    const entryClicks=new Set();
     for(let hop=0;!form && hop<3;hop++){
       checkActive();
       await clearNotices(landing);
-      const apply=await clickByNames(landing,[/^easy apply$/i,/^apply now(?: arr-right)?$/i,/^apply$/i,/^apply for this job$/i,/^start application$/i,/^apply on company (?:site|website)$/i,/^continue to application$/i,/^apply on (?:external|company) site$/i,/^apply for (?:this|the) position$/i,/^apply to (?:this|the) (?:job|position)$/i,/^apply with linkedin$/i,/^apply using (?:resume|profile)$/i,/^start (?:your )?application$/i]);
+      const apply=await clickApplicationEntry(landing,[/^easy apply$/i,/^apply now(?: arr-right)?$/i,/^apply$/i,/^apply for this job$/i,/^start application$/i,/^apply on company (?:site|website)$/i,/^continue to application$/i,/^apply on (?:external|company) site$/i,/^apply for (?:this|the) position$/i,/^apply to (?:this|the) (?:job|position)$/i,/^apply with linkedin$/i,/^apply using (?:resume|profile)$/i,/^start (?:your )?application$/i],entryClicks);
+      if(apply.gate){result.status=apply.gate;result.blocker='Application entry requires manual authentication or human verification';return result;}
       if(!apply.clicked){result.status='needs-review';result.blocker=`No application button found at ${landing.url()}`;return result;}
       // An Apply click may redirect to a job-board profile editor instead of an employer application.
       // Count the workflow only once a genuine applicant form is identified.
@@ -470,6 +526,8 @@ export async function processJob({context,job,config,profile,resumePath,outboxDi
         const preSubmitText=await pageText(page);
         if (CHALLENGE_TEXT.test(preSubmitText)) {result.status='blocked';result.blocker='Human verification required';return result;}
         // Never submit when HTML5 validation or unresolved required items remain.
+        const finalResume=await inspectApplicationResume(form.root,resumePath,{waitForUpload:true});
+        if((config.requireResumeUpload??true)&&finalResume.resumeInfo.hasFileInput&&!finalResume.resumeInfo.verified){result.status='needs-review';result.blocker='Resume attachment no longer verified immediately before submit; no final click.';result.resume_upload_verified='no';return result;}
         const finalBlockers=await getRequiredBlockers(form.root,resumePath);
         if(finalBlockers.length){result.status='needs-review';result.blocker=`Before submit: ${finalBlockers.join('; ')}`;await saveReviewQuestions(form.root);return result;}
         const beforeSubmit=new Map();
@@ -492,17 +550,17 @@ export async function processJob({context,job,config,profile,resumePath,outboxDi
           // A navigation race may mean the browser delivered the click before raising an error.
           attemptedClick=true;result.blocker=`Submit click/navigation outcome uncertain: ${normalizeEvidence(error.message)}`;
         }
-        await wait(650);
-        // A blocked click or server validation error is NOT a submission.
-        const immediateScope=await findApplicationScope(activePage(pages,page));
-        const clickBlockers=immediateScope ? await getRequiredBlockers(immediateScope.root,resumePath) : [];
-        if(clickBlockers.length && !confirmationUrl(activePage(pages,page).url())) {
-          result.status='needs-review';
-          result.requiredBlockers=clickBlockers;
-          result.blocker=`Submit returned form validation: ${clickBlockers.join('; ')}`;
-          updateLedger(ledgerFile,job.url,'needs-review',{blocker:result.blocker});writeAhead=false;return result;
-        }
+        // React ATS forms can clear/disable file widgets while a submission is
+        // in flight. Wait for authoritative outcome before interpreting fields.
         const obs=await verifySubmission(pages,beforeSubmit,Math.max(4000,Number(config.submissionVerifyTimeoutMs)||30000));
+        if(!obs.text&&!obs.successUrl){
+          const remaining=await findApplicationScope(activePage(pages,page));
+          const clickBlockers=remaining?await getRequiredBlockers(remaining.root,resumePath):[];
+          if(clickBlockers.length){
+            result.requiredBlockers=clickBlockers;
+            result.blocker='Final submit clicked; outcome unverified. Post-click fields: '+clickBlockers.join('; ');
+          }
+        }
         result.confirmation_url=obs.url || '';
         result.verification_evidence=normalizeEvidence([
           obs.text&&`Post-submit confirmation: ${obs.text}`,
@@ -525,6 +583,7 @@ export async function processJob({context,job,config,profile,resumePath,outboxDi
         result.status=classifyEvidence({submittedClick:attemptedClick,confirmationText:!!obs.text,
           confirmationUrlChanged:obs.successUrl,independentApplied:result.independentApplied,
           artifactSaved:artifact.captured,failure:!!obs.failure,challenge:obs.challenge});
+        if(result.status==='blocked')result.status='submit-clicked-unverified';
         try {
           const metadataPath=path.join(outboxDir,`${artifact.relative}.json`);
           const metadata=JSON.parse(fs.readFileSync(metadataPath,'utf8'));
