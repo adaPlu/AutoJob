@@ -15,6 +15,7 @@ import { runPreLogin } from './prelogin.js';
 import { verifyGmailReceipts } from './gmail-verification.js';
 import { createRunBudget } from './run-budget.js';
 import { runReadiness,buildReadinessQueue,probeGmail,writeReadinessReport } from './readiness.js';
+import { buildId,redact,errorDetails,saveDiagnostic } from './diagnostics.js';
 
 const here=path.dirname(fileURLToPath(import.meta.url));
 const root=path.resolve(here,'..');
@@ -68,7 +69,19 @@ if(onlyReadiness){
 // even when Chrome/prelogin fails before discovery starts.
 const statusFile=path.join(root,'outbox','current-run-status.json');
 const startedAt=new Date().toISOString();
-let runStage='starting',runDetail='',runFinished=false;
+let runStage='starting',runDetail='',runFinished=false,runFailure=null;
+const build=buildId(root);
+function reportFailure(error,exitCode=1){
+  const failedStage=runStage;
+  const details=errorDetails(error);
+  const diagnosticFile=saveDiagnostic(root,{kind:'run-error',pid:process.pid,startedAt,build,stage:failedStage,detail:redact(runDetail),exitCode,error:details});
+  runFailure={failedStage,error:details,diagnosticFile,exitCode};
+  return runFailure;
+}
+process.on('uncaughtExceptionMonitor',error=>{
+  if(!runFailure)reportFailure(error,1);
+  finishStatus('crashed',runFailure.error.message,runFailure);
+});
 function runStatus(stage,detail='',metrics={}){
   if(onlyPreLogin)return;
   runStage=stage;runDetail=detail;
@@ -77,7 +90,7 @@ function runStatus(stage,detail='',metrics={}){
   const tmp=statusFile+'.'+process.pid+'.tmp';
   try{
     fs.mkdirSync(path.dirname(statusFile),{recursive:true});
-    fs.writeFileSync(tmp,JSON.stringify({pid:process.pid,startedAt,updatedAt:new Date().toISOString(),stage,detail,...metrics},null,2));
+    fs.writeFileSync(tmp,JSON.stringify({pid:process.pid,startedAt,build,updatedAt:new Date().toISOString(),stage,detail:redact(detail),...metrics},null,2));
     for(let n=0;n<5;n++){
       try{fs.renameSync(tmp,statusFile);return;}
       catch(error){
@@ -101,7 +114,7 @@ process.on('exit',code=>{
 });
 let browser,context;
 try{const { connectChrome } = await import('./browser.js'); ({browser,context}=await connectChrome(config.chromeCdpUrl||'http://127.0.0.1:9222'));}
-catch(error){console.error('Cannot connect to Chrome. Run START_CHROME.bat first:',error?.message||error);finishStatus('startup-failed','Chrome connection: '+String(error?.message||error));process.exit(1);}
+catch(error){console.error('Cannot connect to Chrome. Run START_CHROME.bat first:',error?.message||error);reportFailure(error,1);finishStatus('startup-failed',runFailure.error.message,runFailure);process.exit(1);}
 
 let loginStage;
 try {
@@ -110,7 +123,7 @@ try {
   if(!loginStage.proceed){finishStatus('login-canceled-or-blocked','Login stage did not authorize discovery.');await browser.close().catch(()=>{});process.exit(2);}
 } catch(error) {
   console.error(`PRE-LOGIN FAILED: ${error.message||error}`);
-  finishStatus('startup-failed','Prelogin: '+String(error.message||error));
+  reportFailure(error,2);finishStatus('startup-failed',runFailure.error.message,runFailure);
   await browser.close().catch(()=>{});
   process.exit(2);
 }
@@ -123,14 +136,14 @@ let heldUrls=new Set(),jobAnswers=new Map();
 if(!dryRun){
  try{
   runStatus('waiting-for-readiness','Complete Gmail, screening and extension review; explicit START required.');
-  const readiness=await runReadiness({root,config,profile});
+  const readiness=await runReadiness({root,config,profile,onStage:(stage,detail)=>runStatus(stage,detail)});
   if(!readiness.proceed){finishStatus('readiness-canceled','No search or submission started.');await loginStage.releaseLoginTabs?.();await loginStage.searchPage?.close().catch(()=>{});await browser.close().catch(()=>{});process.exit(2);}
   heldUrls=new Set(readiness.heldUrls.map(url=>normalizeUrl(url,url)||url));
   jobAnswers=readiness.jobAnswers;
   profile=loadJson(profilePath);
   requirePreflight(inspectConfiguration(config,profile,resumePath,{dryRun}));
  }catch(error){
-  console.error('READINESS FAILED: '+String(error.message||error));finishStatus('readiness-failed','No search or submission started.');await browser.close().catch(()=>{});process.exit(2);
+  console.error('READINESS FAILED: '+String(error.message||error));reportFailure(error,2);finishStatus('readiness-failed',runFailure.error.message,runFailure);await browser.close().catch(()=>{});process.exit(2);
  }
 }
 const blockedSources=new Set(loginStage.blockedSources||[]);
@@ -170,16 +183,8 @@ try {
 } catch(error) {
   const message=String(error?.message||error);
   console.error(`CHROME STARTUP FAILED: ${message}`);
-  finishStatus('startup-failed',message);
-  console.error('No job pages were inspected and no application was submitted in this run.');
-  // Preserve previous application history, but never show a stale previous run
-  // as the result of this failed startup.
-  fs.mkdirSync(outboxDir,{recursive:true});
-  fs.writeFileSync(path.join(outboxDir,'last-run-summary.json'),JSON.stringify({
-    kind:'startup-failed',createdAt:new Date().toISOString(),startupError:message,
-    jobsProcessed:0,applicationAttempts:0,searches:0,
-    gmailVerification:{status:'not-checked'}
-  },null,2));
+  reportFailure(error,1);finishStatus('startup-failed',runFailure.error.message,runFailure);
+  console.error('No job pages were inspected and no application was submitted in this run. Last completed summary preserved.');
   await browser.close().catch(()=>{});
   process.exit(1);
 }
@@ -319,8 +324,7 @@ try {
         const reset=await runWithWatchdog({label:'restore browser search tab',timeoutMs:watchdogMs,
           task:({signal})=>context.newPage().then(page=>{if(signal.aborted){page.close().catch(()=>{});throw signal.reason;}return page;})});
         if(reset.timedOut || reset.error){
-          console.error('Browser stopped responding while restoring the search tab; ending the run cleanly.');
-          break;
+          throw reset.error||new Error('Browser stopped responding while restoring the search tab');
         }
         searchPage=reset.value;searchPage.setDefaultTimeout(8500);
         console.warn(`  Search stalled; moved to the next configured search/site.`);
@@ -328,7 +332,7 @@ try {
       }
       if(outcome.error)throw outcome.error;
       found=outcome.value;
-    } catch(error){console.warn(`  Search failed: ${String(error.message||error).slice(0,180)}`);}
+    } catch(error){if(searchPage.isClosed())throw error;console.warn(`  Search failed: ${String(error.message||error).slice(0,180)}`);}
     browserLinks+=found.length;
     candidatesBySource[source]=(candidatesBySource[source]||0)+found.length;
     console.log(`  ${found.length} candidate link(s) found.`);
@@ -339,6 +343,9 @@ try {
     }
     sourceCounts.set(source,sourceCount);
   }
+} catch(error) {
+  reportFailure(error,1);
+  throw error;
 } finally {
   runStatus('reconciling-receipts','',{jobsProcessed:processed,applicationAttempts:budget.applicationAttempts,searches});
   await settleWithin(searchPage.close().catch(()=>{}),5000);
@@ -361,8 +368,13 @@ try {
     actualEmployerEmailConfirmationsExplanation:'Only unique positive Gmail-confirmed job receipts count as successful submissions; missing receipts remain unconfirmed.',
     logPath,ledgerFile,evidenceDirectory:path.join(outboxDir,'verification')};
   fs.mkdirSync(outboxDir,{recursive:true});
-  fs.writeFileSync(path.join(outboxDir,'last-run-summary.json'),JSON.stringify(summary,null,2));
-  finishStatus('summary-saved','',{jobsProcessed:processed,applicationAttempts:budget.applicationAttempts,searches});
+  if(runFailure){
+    fs.writeFileSync(path.join(outboxDir,'failed-run-summary-'+process.pid+'.json'),JSON.stringify({...summary,kind:'failed-run',failure:runFailure},null,2));
+    finishStatus('crashed',runFailure.error.message,{...runFailure,jobsProcessed:processed,applicationAttempts:budget.applicationAttempts,searches});
+  }else{
+    fs.writeFileSync(path.join(outboxDir,'last-run-summary.json'),JSON.stringify(summary,null,2));
+    finishStatus('summary-saved','',{jobsProcessed:processed,applicationAttempts:budget.applicationAttempts,searches});
+  }
   console.log(`\n============= RUN RESULTS =============\nPostings inspected: ${processed}/${budget.inspectionLimit}\nApplication workflows started: ${budget.applicationAttempts}/${maxJobs}\nEmployer email-confirmed submissions (SUCCESS): ${gmailSummary.totalEmailConfirmed??'Not checked'}\nGmail verification: ${gmailSummary.status}\nBrowser-verified (not employer email): ${counts.confirmed}\nSubmitted, awaiting second proof: ${counts.pendingReceipt}\nSubmit attempted, outcome unknown: ${counts.unverified}\nReview/blockers: ${counts.needsReview+counts.blocked+counts.loginRequired}\nTimed-out items: ${timeouts} (skipped)\nOther outcomes: ${counts.other+counts.failed+counts.errors+counts.invalidJob+counts.alreadyApplied}\nFeeds loaded: ${feedsLoaded}; feed candidates: ${feedLinks}\nBrowser searches: ${searches}; browser candidates: ${browserLinks}\nAccount sites enabled: ${(loginStage.report?.autoEnabled||[]).join(', ')||'(prelogin disabled)'}\nSites paused for sign-in/security challenge: ${[...blockedSources].join(', ')||'none'}\nJob-specific cover letters generated: ${coverLettersGenerated}\nSimplify Start Application clicks: ${simplifyStartClicks}; autofill clicks: ${simplifyClicks}; jobs using Simplify: ${simplifyUsed} (not verified submissions)\nLog: ${logPath}\nProof: ${path.join(outboxDir,'verification')}\n=======================================`);
   if(!processed) console.warn('No applications were opened. Check sign-in, search source results, strict filters, or put direct links in config.jobUrls.');
 }
