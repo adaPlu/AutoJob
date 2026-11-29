@@ -473,12 +473,12 @@ export async function getAction(root, patterns) {
 }
 
 // Read-only inspection for users who explicitly disable native autofill fallback.
-export async function inspectApplicationResume(root,resumePath) {
+export async function inspectApplicationResume(root,resumePath,{waitForUpload=false}={}) {
   const base=resumePath?path.basename(resumePath):'';
   const inputs=await resumeInputs(root);
   let verified=false;
   if(base)for(const item of inputs.suitable){
-    if(await verifyResumeInput(inputs.uploads.nth(item.index),base)){verified=true;break;}
+    if(await verifyResumeInput(inputs.uploads.nth(item.index),base,{waitForUpload})){verified=true;break;}
   }
   return {fills:0,resumeInfo:{hasFileInput:inputs.suitable.length>0,verified,filename:verified?base:''}};
 }

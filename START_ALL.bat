@@ -47,7 +47,7 @@ echo IMPORTANT: Sign into websites and Simplify in Chrome when requested.
 echo Type READY to check sessions, then resolve all readiness prompts. START authorizes the live run.
 echo Passwords, one-time codes, and CAPTCHAs are always completed in Chrome, not this terminal.
 echo.
-node scripts\run-logged.js live-run src\index.js
+node scripts\run-logged.js live-run src\index.js %*
 set "RUN_RESULT=%ERRORLEVEL%"
 
 echo.

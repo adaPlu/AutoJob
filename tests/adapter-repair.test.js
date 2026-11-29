@@ -1,0 +1,41 @@
+import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';import os from 'node:os';import path from 'node:path';import {getMeta,clickApplicationEntry,processJob} from '../src/apply.js';import {readLedger} from '../src/submission-ledger.js';
+const browserTest=(name,fn)=>test(name,{skip:process.env.RUN_BROWSER_TESTS!=='1',timeout:90000},async()=>{const {chromium}=await import('playwright-core');const b=await chromium.launch({executablePath:process.env.CHROMIUM_PATH||'/usr/bin/chromium',headless:true,args:['--no-sandbox']});try{await fn(await b.newContext());}finally{await b.close();}});
+browserTest('SmartRecruiters ignores hidden warning and clicks observed interested CTA once',async ctx=>{
+ const p=await ctx.newPage();await ctx.route('**/*',r=>r.fulfill({contentType:'text/html',body:'<h1 style="display:none">Sorry, Internet Explorer 11 is no longer supported by SmartRecruiters</h1><h1>Full Stack Developer</h1><a id="st-apply" href="/oneclick-ui/company/test/publication/123" onclick="event.preventDefault();window.clicked=(window.clicked||0)+1">I&#39;m interested</a>'}));
+ await p.goto('https://jobs.smartrecruiters.com/Test/743999709050458-full-stack-developer');
+ assert.equal((await getMeta(p,'',{},'smartrecruiters')).title,'Full Stack Developer');
+ const seen=new Set();assert.equal((await clickApplicationEntry(p,[],seen)).clicked,true);assert.equal(await p.evaluate(()=>window.clicked),1);
+ assert.equal((await clickApplicationEntry(p,[],seen)).clicked,false);assert.equal(await p.evaluate(()=>window.clicked),1);
+});
+browserTest('Workday waits for actual job heading and uses unique structured employer',async ctx=>{
+ const p=await ctx.newPage();await ctx.route('**/*',r=>r.fulfill({contentType:'text/html',body:'<h1>Cookie notice</h1><script>setTimeout(()=>{document.title="DevOps Engineer (Remote)";document.body.innerHTML="<h1>DevOps Engineer (Remote)</h1><p>Remote US</p>";const s=document.createElement("script");s.type="application/ld+json";s.textContent=JSON.stringify({"@type":"JobPosting",title:"DevOps Engineer (Remote)",hiringOrganization:{name:"Fixture Company"}});document.head.append(s)},1200)</script>'}));
+ await p.goto('https://fixture.wd5.myworkdayjobs.com/en-US/careers/job/DevOps-Engineer_R123');
+ const m=await getMeta(p,'',{},'workday');assert.equal(m.title,'DevOps Engineer (Remote)');assert.equal(m.company,'Fixture Company');
+});
+browserTest('Jobright delayed native Apply button is found',async ctx=>{
+ const p=await ctx.newPage();await ctx.route('**/*',r=>r.fulfill({contentType:'text/html',body:'<h1>Software Engineer</h1><script>setTimeout(()=>{const b=document.createElement("button");b.id="apply-now-button-id";b.textContent="APPLY NOW";b.onclick=()=>window.clicked=true;document.body.append(b)},1200)</script>'}));
+ await p.goto('https://jobright.ai/jobs/info/fixture');assert.equal((await clickApplicationEntry(p,[])).clicked,true);assert.equal(await p.evaluate(()=>window.clicked),true);
+});
+browserTest('Ashby submit spinner is not a validation failure; delayed confirmation and unknown outcomes are protected',async ctx=>{
+ const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'ashby-submit-'));const resume=path.join(tmp,'resume.pdf');fs.writeFileSync(resume,'%PDF-1.4 fixture');
+ try{
+ for(const success of [true,false]){
+  const url='https://jobs.ashbyhq.com/fixture/'+(success?'11111111-1111-1111-1111-111111111111':'22222222-2222-2222-2222-222222222222')+'/application';
+  await ctx.route(url,r=>r.fulfill({contentType:'text/html',body:'<h1>Software Engineer</h1><p>Fully remote United States</p><div id="form"><div class="ashby-application-form-container"><label>Full Name<input name="name" required></label><label>Email<input name="email" type="email" required></label><div class="ashby-application-form-input-file"><label for="_systemfield_resume">Resume</label><input id="_systemfield_resume" type="file" required accept=".pdf"><p class="ashby-application-form-input-file-item-name"></p><button class="ashby-application-form-input-file-dropzone-upload">Replace</button></div></div><button id="submit">Submit Application</button></div><script>const f=document.querySelector("#_systemfield_resume"),item=document.querySelector(".ashby-application-form-input-file-item-name"),replace=document.querySelector(".ashby-application-form-input-file-dropzone-upload");f.onchange=()=>{item.textContent=f.files[0].name;f.value=""};document.querySelector("#submit").onclick=()=>{replace.disabled=true;item.insertAdjacentHTML("beforeend","<span class=loadingSvg></span>");'+(success?'setTimeout(()=>{document.body.innerHTML="<h1>Thank you for applying</h1><p>Your application has been submitted successfully.</p>"},1800);':'')+'};</script>'}));
+  const ledger=path.join(tmp,success?'success.json':'unknown.json');const result=await processJob({context:ctx,job:{url,source:'ashby'},config:{autoSubmit:true,strictRemote:true,skipLowFit:false,requireResumeUpload:true,submissionVerifyTimeoutMs:4000},profile:{fullName:'Taylor Sample',email:'taylor@example.test'},resumePath:resume,outboxDir:path.join(tmp,'outbox'),ledgerFile:ledger});
+  assert.equal(result.status,success?'submitted-pending-receipt':'submit-clicked-unverified',JSON.stringify(result));assert.equal(readLedger(ledger).get(url).state,result.status);
+ }
+ }finally{fs.rmSync(tmp,{recursive:true,force:true});}
+});
+
+browserTest('iCIMS reads the same requisition frame and its Apply link',async ctx=>{
+ const p=await ctx.newPage();const url='https://careers-fixture.icims.com/jobs/2117/software-engineer/job';
+ await ctx.route('**/*',r=>r.fulfill({contentType:'text/html',body:r.request().url().includes('in_iframe')?'<h1>Software Engineer</h1><p>Remote US</p><a href="#apply" onclick="event.preventDefault();window.clicked=true">Apply</a>':'<h1>Home | Careers</h1><iframe src="'+url+'?in_iframe=1"></iframe>'}));
+ await p.goto(url);const m=await getMeta(p,'',{},'icims');assert.equal(m.title,'Software Engineer');assert.notEqual(m.frame,p.mainFrame());
+ assert.equal((await clickApplicationEntry(p,[/^apply$/i])).clicked,true);assert.equal(await m.frame.evaluate(()=>window.clicked),true);
+});
+browserTest('YC Apply to role arrow is recognized without treating authentication as success',async ctx=>{
+ const p=await ctx.newPage();await ctx.route('**/*',r=>r.fulfill({contentType:'text/html',body:r.request().url().includes('authenticate')?'<h1>Sign in</h1><form><input type="password"><button>Sign in</button></form>':'<h1>Software Engineer</h1><a href="https://account.ycombinator.com/authenticate">Apply to role &#8599;</a>'}));
+ await p.goto('https://www.ycombinator.com/companies/fixture/jobs/abc-software-engineer');assert.equal((await clickApplicationEntry(p,[])).clicked,true);
+ assert.match(p.url(),/authenticate/);assert.equal((await clickApplicationEntry(p,[])).gate,'authentication-required');
+});
