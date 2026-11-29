@@ -53,34 +53,8 @@ export function loginPlan(config={}) {
   return {accounts:[...accounts,...direct],publicSites,perEmployer,unclassified};
 }
 
-export function sessionState(url='',signals={}) {
-  let pathName='';
-  try{pathName=new URL(url).pathname;}catch{}
-  const authPath=/(^|\/)(login|signin|sign-in|authenticate|auth|sso|register)(\/|$)/i.test(pathName);
-  if(signals.challenge) return 'human-verification';
-  if(signals.passwordVisible || (authPath && signals.signInVisible))return 'login-required';
-  if(signals.signOutVisible)return 'likely-authenticated';
-  if(authPath) return 'login-required';
-  return 'authentication-unverified';
-}
-
-export async function getPageSessionState(page) {
-  if (!page || page.isClosed())return 'page-unavailable';
-  try{
-    const signals=await page.evaluate(()=>{
-      const visible=el=>!!(el && (el.offsetWidth || el.offsetHeight || el.getClientRects().length));
-      const els=Array.from(document.querySelectorAll('a,button,[role="button"],input[type="submit"]')).filter(visible);
-      const label=el=>(el.innerText||el.getAttribute('aria-label')||el.getAttribute('value')||'').trim();
-      return {
-        passwordVisible:Array.from(document.querySelectorAll('input[type="password"]')).some(visible),
-        signInVisible:els.some(el=>/^(?:log[ -]?in|sign[ -]?in|continue with email)$/i.test(label(el))),
-        signOutVisible:els.some(el=>/^(?:log[ -]?out|sign[ -]?out)$/i.test(label(el))),
-        challenge:!!document.querySelector('iframe[src*="captcha"],iframe[src*="challenges.cloudflare"],.g-recaptcha')
-      };
-    });
-    return sessionState(page.url(),signals);
-  }catch{return 'unverified';}
-}
+export {sessionState,getPageSessionState} from './session.js';
+import {getPageSessionEvidence} from './session.js';
 
 function safeSiteUrl(raw) {
   try {const u=new URL(raw);return `${u.origin}${u.pathname}`;}catch{return '';}
@@ -94,7 +68,10 @@ function buildReporter(status,config,root) {
     challenges:status.filter(x=>x.state==='human-verification').map(x=>x.source),
     autoEnabled:status.filter(x=>x.autoSearchEnabled).map(x=>x.source),
     blocked:status.filter(x=>!x.autoSearchEnabled).map(x=>({source:x.source,state:x.state})),
-    configuredAccountSources:Object.keys(ACCOUNT_ENTRYPOINTS).filter(x=>(config.sources||[]).includes(x)),
+    configuredAccountSources:status.map(x=>x.source),
+    likelyAuthenticated:status.filter(x=>x.state==='likely-authenticated').map(x=>x.source),
+    operatorConfirmed:status.filter(x=>x.operatorConfirmed).map(x=>x.source),
+    unverified:status.filter(x=>['authentication-unverified','unverified'].includes(x.state)&&!x.operatorConfirmed).map(x=>x.source),
     note:'Logged-in is not guaranteed by this report. A final employer confirmation is separate from session readiness.'};
   const target=path.join(root,'data','prelogin-status.json');
   fs.mkdirSync(path.dirname(target),{recursive:true});
@@ -168,18 +145,21 @@ export async function runPreLogin({context,config={},root,ask=defaultPrompt,logg
   status=[];
   for(const item of opened){
     if(item.page && !item.page.isClosed()) await handleSiteAcknowledgements(item.page,config);
-    let state=item.page?await getPageSessionState(item.page):'page-unavailable';
-    if(!item.opened && (state==='authentication-unverified'||state==='unverified')) state='page-unavailable';
+    const evidence=await getPageSessionEvidence(item.page);
+    let state=evidence.state;
+    // A navigation timeout can recover while the user signs in. A live,
+    // readable page is not unavailable just because its initial goto failed.
+    if(!item.opened&&state==='unverified')state='page-unavailable';
     // Unknown authentication is NOT a reason to disable an account-based job source.
     // The operator already confirmed the sign-in stage by entering READY.
     const autoSearchEnabled=!['login-required','human-verification','page-unavailable'].includes(state);
     const displayState = state==='authentication-unverified' || state==='unverified'
-      ? 'AUTO-ENABLED (sign-in unverified; site can still be searched)'
+      ? (evidence.signals.signInVisible?'CHECK (public sign-in link visible; verify account manually)':'CHECK (no explicit login failure; automatic sign-in proof unavailable)')
       : state==='likely-authenticated' ? 'AUTO-ENABLED (sign-in likely active)'
       : state==='human-verification' ? 'PAUSED (complete CAPTCHA/security verification)'
       : state==='login-required' ? 'PAUSED (sign-in required)'
       : 'PAUSED (page unavailable)';
-    status.push({source:item.source,label:item.label,url:safeSiteUrl(item.page?.url?.()||item.url),state,autoSearchEnabled,manuallyAcknowledged:true});
+    status.push({source:item.source,label:item.label,url:safeSiteUrl(item.page?.url?.()||item.url),state,autoSearchEnabled,manuallyAcknowledged:true,evidence:evidence.signals});
     logger.log(`  ${displayState}: ${item.label}`);
   }
   const pending=status.filter(s=>!s.autoSearchEnabled);
@@ -187,7 +167,11 @@ export async function runPreLogin({context,config={},root,ask=defaultPrompt,logg
   if(pending.length){
     buildReporter(status,config,root);
     logger.warn('Fix the blocked account tabs before continuing: '+pending.map(x=>x.label).join(', '));
-    const retry=(await ask('Type RECHECK after resolving login/security issues, or CANCEL: ')).trim().toUpperCase();
+    let retry;
+    do{
+      retry=(await ask('Type RECHECK after resolving login/security issues, or CANCEL: ')).trim().toUpperCase();
+      if(!['RECHECK','CANCEL'].includes(retry))logger.log('Please enter RECHECK or CANCEL. The run has not started.');
+    }while(!['RECHECK','CANCEL'].includes(retry));
     if(retry==='RECHECK')continue;
     for(const o of opened)await o.page?.close().catch(()=>{});
     return {enabled:true,proceed:false,blockedSources:pending.map(x=>x.source),report:buildReporter(status,config,root),plan};
@@ -195,13 +179,18 @@ export async function runPreLogin({context,config={},root,ask=defaultPrompt,logg
   const unknown=status.filter(s=>s.state!=='likely-authenticated');
   if(unknown.length){
     logger.log('Not automatically verified: '+unknown.map(x=>x.label).join(', '));
-    const confirmation=(await ask('Inspect every listed account in Chrome. Type SESSIONS READY only if all are usable, RECHECK to check again, or CANCEL: ')).trim().toUpperCase();
+    buildReporter(status,config,root);
+    let confirmation;
+    do{
+      confirmation=(await ask('These are NOT failed logins. If you checked the listed sites and they are usable, type READY (or SESSIONS READY). RECHECK checks again; CANCEL stops: ')).trim().toUpperCase();
+      if(!['READY','SESSIONS READY','RECHECK','CANCEL'].includes(confirmation))logger.log('Please enter READY, RECHECK or CANCEL. The run has not started.');
+    }while(!['READY','SESSIONS READY','RECHECK','CANCEL'].includes(confirmation));
     if(confirmation==='RECHECK')continue;
-    if(confirmation!=='SESSIONS READY'){
+    if(!['READY','SESSIONS READY'].includes(confirmation)){
       for(const o of opened)await o.page?.close().catch(()=>{});
       return {enabled:true,proceed:false,blockedSources:[],report:buildReporter(status,config,root),plan};
     }
-    for(const item of unknown)item.operatorConfirmed=true;
+    for(const item of unknown){item.operatorConfirmed=true;item.operatorReadiness='confirmed-by-user';}
   }
   break;
   }

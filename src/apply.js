@@ -2,8 +2,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { hashJob, updateLedger } from './submission-ledger.js';
-import { plausibleRoleTitle, postingRemoteStatus, classificationFromApplication, foreignLocationRestriction } from './eligibility.js';
+import { plausibleRoleTitle, postingRemoteStatus, foreignLocationRestriction } from './eligibility.js';
 import { isJobUrl, fitScore as computeFitScore } from './discover.js';
+import {applicationGate} from './session.js';
 import { findApplicationScope, fillApplicationScope, inspectApplicationResume, getRequiredBlockers, getLegalConsentBlockers, formFingerprint, getAction, isAccountProfilePage, isProfileRedirect } from './forms.js';
 import { trySimplifyAutofill, trySimplifyStartApplicationOnPages, simplifySettings } from './simplify-copilot.js';
 import { handleSiteAcknowledgements } from './acknowledgements.js';
@@ -298,6 +299,8 @@ export async function processJob({context,job,config,profile,resumePath,outboxDi
     const original=await pageText(basePage);
     const meta=await getMeta(basePage,original);
     Object.assign(result,{company:String(employerFromPostingUrl(basePage.url())||job.company||meta.company||'').slice(0,120),title:meta.title,work_mode:workMode(original)});
+    const postingGate=await applicationGate(basePage);
+    if(postingGate){result.status=postingGate;result.blocker=postingGate==='blocked'?'Anti-bot challenge on posting':'Login required on posting';return result;}
     // Reject listing pages, generic headings and unrelated occupations BEFORE clicking Apply.
     if ((!isJobUrl(basePage.url(),job.source) && !await applicationFormRoot(basePage)) || !plausibleRoleTitle(meta.title,config)) {
       result.status='skipped-not-individual-job';result.blocker='Not a validated individual software/AI job posting';return result;
@@ -307,7 +310,6 @@ export async function processJob({context,job,config,profile,resumePath,outboxDi
     if (config.strictRemote && !looksRemoteEnough(original)) {result.status='skipped-not-clearly-remote';return result;}
     const foreign=foreignLocationRestriction(result.title,original,profile);
     if(config.strictRemote&&foreign){result.status='skipped-not-clearly-remote';result.blocker='Explicit foreign location restriction: '+foreign;return result;}
-    if (classificationFromApplication(original)==='blocked') {result.status='blocked';result.blocker='Anti-bot challenge on posting';return result;}
     if (await isAlreadyApplied(basePage)) {result.status='already-applied';result.verification_evidence='Posting already indicated applied before this run';return result;}
 
     const duplicate=possibleDuplicate({url:job.url,company:result.company,title:result.title},ledgerFile);
@@ -345,7 +347,7 @@ export async function processJob({context,job,config,profile,resumePath,outboxDi
       await landing.waitForLoadState('domcontentloaded',{timeout:7000}).catch(()=>{});
       await clearNotices(landing);
       if(await stopAtProfile(landing))return result;
-      const landingStatus=classificationFromApplication(await pageText(landing));
+      const landingStatus=await applicationGate(landing);
       if(landingStatus){result.status=landingStatus;result.blocker='Site requires manual sign-in or human verification';return result;}
       form=await findApplicationScope(landing);
       if(await stopAtProfile(landing,form))return result;
@@ -362,7 +364,7 @@ export async function processJob({context,job,config,profile,resumePath,outboxDi
       const text=await pageText(page);
       const foreign=foreignLocationRestriction(result.title,text,profile);
       if(config.strictRemote&&foreign){result.status='skipped-not-clearly-remote';result.blocker='Employer form requires location in '+foreign;return result;}
-      const gate=classificationFromApplication(text);
+      const gate=await applicationGate(page);
       if (gate) {result.status=gate;result.blocker=gate==='authentication-required'?'Login required in the dedicated Chrome profile':'Human verification required';return result;}
       form=await findApplicationScope(page);
       if(await stopAtProfile(page,form))return result;
