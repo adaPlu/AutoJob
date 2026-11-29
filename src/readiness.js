@@ -95,23 +95,34 @@ async function collectJobAnswers(job,ask,logger){
  }
  return answers;
 }
-export async function runReadiness({root,config,profile,ask=defaultAsk,logger=console,probe=probeGmail,queue=buildReadinessQueue}){
+export async function runReadiness({root,config,profile,ask=defaultAsk,logger=console,probe=probeGmail,queue=buildReadinessQueue,onStage=()=>{}}){
  const report={createdAt:new Date().toISOString(),proceed:false,heldUrls:[],decisions:[]};
  const jobAnswers=new Map();
  const finish=()=>{writeReadinessReport(root,report);return {...report,jobAnswers};};
+ onStage('readiness-building-queue','Reading recent operator blockers');
  const q=queue(root,config,profile);
  report.jobs=q.jobs;report.technical=q.technical;
+ onStage('readiness-gmail-check','Checking required Gmail accounts');
  report.gmail=await probe(root,config);
  writeReadinessReport(root,report);
  while(!report.gmail.ok){
   logger.log('GMAIL NOT READY: '+JSON.stringify(report.gmail));
   logger.log('Open a second terminal in this folder and run npm run gmail:connect. Select the listed account in Google. No passwords here.');
-  if((await ask('Type RECHECK after fixing Gmail, or CANCEL: ')).trim().toUpperCase()!=='RECHECK')return finish();
+  onStage('waiting-for-gmail','Authorize the listed account, then RECHECK');
+  let choice;
+  do{
+   choice=(await ask('Type RECHECK after fixing Gmail, or CANCEL: ')).trim().toUpperCase();
+   if(!['RECHECK','CANCEL'].includes(choice))logger.log('Please enter RECHECK or CANCEL.');
+  }while(!['RECHECK','CANCEL'].includes(choice));
+  if(choice==='CANCEL')return finish();
+  onStage('readiness-gmail-check','Rechecking required Gmail accounts');
   report.gmail=await probe(root,config);
+  writeReadinessReport(root,report);
  }
  writeReadinessReport(root,report);
  logger.log('Readiness report: outbox/readiness-report.json. '+q.jobs.length+' recent unresolved operator-review jobs; '+q.technical.length+' technical issues (not questions).');
- for(const job of q.jobs){
+ for(const [i,job] of q.jobs.entries()){
+  onStage('waiting-for-screening-review','Posting '+(i+1)+' of '+q.jobs.length+' ('+job.source+')');
   logger.log('\n'+job.company+' | '+job.title+'\n'+job.url+'\n'+job.blocker);
   for(const question of job.questions){
    logger.log('  '+question.question+' | '+question.options.join(' / ')+(question.manualOnly?' [manual only]':question.hasSavedAnswer?' [saved answer exists]':''));
@@ -138,10 +149,12 @@ export async function runReadiness({root,config,profile,ask=defaultAsk,logger=co
   report.decisions.push({url:job.url,decision:answer});
  }
  if(config.simplifyCopilot?.enabled===true){
+  onStage('waiting-for-simplify','Confirm extension readiness');
   logger.log('In dedicated Chrome, check chrome://extensions and confirm Simplify Copilot is enabled and signed in. This is operator confirmation, not an automated extension test.');
   if((await ask('Type SIMPLIFY READY after checking, or CANCEL: ')).trim().toUpperCase()!=='SIMPLIFY READY')return finish();
   report.simplify='operator-confirmed';
  }
+ onStage('waiting-for-start','Explicit START authorization required');
  logger.log('Known operator issues have been explicitly reviewed; held postings will not be attempted. New employer-specific blockers will still require review.');
  if((await ask('Type START to authorize this live search/application run, or CANCEL: ')).trim().toUpperCase()!=='START')return finish();
  report.proceed=true;return finish();

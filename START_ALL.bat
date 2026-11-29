@@ -23,7 +23,7 @@ if not exist "node_modules\playwright-core\package.json" (
   call npm install --no-audit --no-fund
   if errorlevel 1 goto :failed
 )
-node src\index.js --preflight
+node scripts\run-logged.js preflight src\index.js --preflight
 if errorlevel 1 (
   echo FIRST-TIME SETUP: Open EDIT_PROFILE.bat, complete all required fields, and put your resume.pdf here.
   goto :failed
@@ -38,7 +38,7 @@ if errorlevel 1 (
 )
 echo.
 echo Waiting for Chrome automation connection...
-node scripts\wait-chrome.js
+node scripts\run-logged.js chrome-wait scripts\wait-chrome.js
 if errorlevel 1 goto :failed
 
 echo.
@@ -47,22 +47,26 @@ echo IMPORTANT: Sign into websites and Simplify in Chrome when requested.
 echo Type READY to check sessions, then resolve all readiness prompts. START authorizes the live run.
 echo Passwords, one-time codes, and CAPTCHAs are always completed in Chrome, not this terminal.
 echo.
-node src\index.js
+node scripts\run-logged.js live-run src\index.js
 set "RUN_RESULT=%ERRORLEVEL%"
 
 echo.
 echo Step 4/5: Generate verified application results.
-node src\report.js
+node scripts\run-logged.js report src\report.js
+if errorlevel 1 if "%RUN_RESULT%"=="0" set "RUN_RESULT=1"
 
 echo.
 echo Step 5/5: Generate applications needing review.
-node src\review.js
+node scripts\run-logged.js review src\review.js
+if errorlevel 1 if "%RUN_RESULT%"=="0" set "RUN_RESULT=1"
 
 echo.
 echo ==================================================
 if not "%RUN_RESULT%"=="0" (
-  echo  RUN FAILED - EXIT CODE %RUN_RESULT%
-  echo  Check the CHROME STARTUP FAILED message above and outbox\last-run-summary.json.
+  echo  RUN STOPPED OR FAILED - EXIT CODE %RUN_RESULT%
+  echo  See the exact error above and outbox\last-error.json if an error was recorded.
+  echo  Timestamped diagnostics: outbox\diagnostics\*.json
+  echo  Operator cancellation is not a crash. Check outbox\current-run-status.json.
   echo  No successful applications should be inferred from an empty report.
 ) else (
   echo  RUN COMPLETE - EXIT CODE 0
@@ -78,5 +82,8 @@ exit /b %RUN_RESULT%
 echo.
 echo ERROR: Startup failed, no new job-search run was started.
 echo See the preceding message for the failed check.
+if not exist outbox mkdir outbox
+>>outbox\launcher-errors.log echo [%date% %time%] START_ALL startup failed. See console and outbox\diagnostics for details.
+echo Diagnostic folder: outbox\diagnostics
 pause
 exit /b 1
