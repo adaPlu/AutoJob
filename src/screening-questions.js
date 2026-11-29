@@ -73,8 +73,15 @@ export async function fillExplicitScreeningChoices(root, applicationAnswers={},s
 
 // Capture only prompts and options (not entered answers, resume, contact details).
 // This file is stored beneath gitignored outbox/ for manual review.
+const textFields='input[required]:not([type]),input[required][type="text"],input[required][type="number"],textarea[required],input[aria-required="true"][type="text"],input[aria-required="true"][type="number"],textarea[aria-required="true"]';
+async function textFieldInfo(el){
+ return el.evaluate(e=>{
+  const label=[...(e.labels||[])].map(l=>l.textContent||'').join(' ')||e.getAttribute('aria-label')||String(e.getAttribute('aria-labelledby')||'').split(/\s+/).map(id=>e.ownerDocument.getElementById(id)?.textContent||'').join(' ');
+  return {question:label.replace(/\s+/g,' ').trim(),type:e.tagName==='TEXTAREA'?'textarea':e.type==='number'?'number':'text',options:[],answered:!!String(e.value||'').trim(),readOnly:e.readOnly};
+ }).catch(()=>null);
+}
 export async function collectScreeningReview(root){
-  return root.locator('input[type="radio"],input[type="checkbox"],[role="radio"],[role="checkbox"],select[required],[role="combobox"][aria-required="true"]').evaluateAll(els=>{
+  const captured=await root.locator('input[type="radio"],input[type="checkbox"],[role="radio"],[role="checkbox"],select[required],[role="combobox"][aria-required="true"]').evaluateAll(els=>{
     const out=new Map();
     for(const e of els.slice(0,180)){
       if(e.disabled || e.getAttribute('type')==='hidden'||(!e.getClientRects().length&&![...(e.labels||[])].some(l=>l.getClientRects().length))||getComputedStyle(e).visibility==='hidden')continue;
@@ -103,6 +110,17 @@ export async function collectScreeningReview(root){
     }
     return [...out.values()].slice(0,50);
   }).catch(()=>[]);
+  const fields=root.locator(textFields);
+  for(let i=0,n=Math.min(80,await fields.count().catch(()=>0));i<n;i++){
+   const el=fields.nth(i);
+   if(!await el.isVisible().catch(()=>false)||!await el.isEnabled().catch(()=>false))continue;
+   const info=await textFieldInfo(el);
+   if(!info?.question||info.readOnly||info.answered||restricted.test(info.question))continue;
+   // Contact details and resume/cover letter fields belong to the profile workflow.
+   if(/^(?:first name|last name|full name|name|email(?: address)?|phone(?: number)?|address|city|state|zip(?: code)?|postal code|linkedin(?: url)?|github(?: url)?|portfolio|website)\s*\*?$/i.test(info.question)||/cover letter|resume|r[?e]sum[?e]/i.test(info.question))continue;
+   captured.push(info);
+  }
+  return captured;
 }
 
 // Apply stored answers only after matching live question, type and full option set.
@@ -113,7 +131,17 @@ export async function fillStoredScreening(root,job,records){
  for(const q of questions.filter(q=>!q.answered)){
   const saved=matchingAnswer(records,job,q);
   if(!saved)continue;
-  if(q.type==='dropdown'){
+  if(['text','textarea','number'].includes(q.type)){
+   const fields=root.locator(textFields);
+   for(let i=0,n=Math.min(80,await fields.count().catch(()=>0));i<n;i++){
+    const el=fields.nth(i);
+    if(!await el.isVisible().catch(()=>false)||!await el.isEnabled().catch(()=>false))continue;
+    const info=await textFieldInfo(el);
+    if(!info||info.readOnly||info.answered||info.question!==q.question||info.type!==q.type||!matchingAnswer(records,job,info))continue;
+    if(info.type==='number'&&!/^-?\d+(?:\.\d+)?$/.test(saved.answer))continue;
+    try{await el.fill(saved.answer,{timeout:2500});filled++;}catch{}
+   }
+  }else if(q.type==='dropdown'){
    const selects=root.locator('select[required]');
    for(let i=0,n=await selects.count();i<n;i++){
     const el=selects.nth(i);

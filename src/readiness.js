@@ -37,7 +37,7 @@ export function buildReadinessQueue(root,config,profile){
   const repairedAshby=r.source==='ashby'&&/resume upload not verified|Upload: Resume/i.test(r.blocker)&&Date.parse(r.timestamp)<Date.parse('2026-11-28T22:48:00Z');
   if(repairedAshby||!manual.test(r.blocker)&&!registration&&!['blocked','authentication-required'].includes(r.status)){technical.push(item);continue;}
   const saved=json(path.join(root,'outbox','review-questions',hashJob(r.url)+'.json'),{questions:[]});
-  item.questions=(saved.questions||[]).filter(q=>!q.answered && q.question && Array.isArray(q.options) && q.options.length>1)
+  item.questions=(saved.questions||[]).filter(q=>!q.answered && q.question && Array.isArray(q.options) && (q.options.length>1||['text','textarea','number'].includes(q.type)))
    .map(q=>({...q,manualOnly:protectedQuestion.test(q.question)||manualOnlyQuestion(q.question),hasSavedAnswer:!!matchingAnswer(records,item,q)||Object.entries(profile.applicationAnswers||{}).some(([p,a])=>norm(p)===norm(q.question)&&[].concat(a).every(v=>q.options.some(o=>norm(o)===norm(v))))}));
   jobs.push(item);
  }
@@ -89,34 +89,79 @@ async function choose(ask,logger,message,allowed){
   logger.log('Invalid response. Enter '+allowed.join(', ')+'.');
  }
 }
+async function input(ask,message){
+ const raw=await ask(message);
+ if(typeof raw!=='string')throw Error('Screening input closed; previously saved answers retained.');
+ return raw.trim();
+}
+async function confirmAndSave(root,job,q,value,ask,logger,records){
+ logger.log('Question: '+q.question+'\nAnswer: '+[].concat(value).join(', '));
+ const confirm=await choose(ask,logger,'SAVE to confirm this truthful answer, EDIT to re-enter, SKIP or CANCEL: ',['SAVE','EDIT','SKIP','CANCEL']);
+ if(confirm!=='SAVE')return confirm;
+ records.unshift(saveAnswer(root,job,q,value));
+ logger.log('Saved question and answer for this posting in data/screening-answers.');
+ if(q.type==='reference'){logger.log('Reference only: no automatic fill until an exact supported field is recorded.');return 'SAVED';}
+ const scope=await choose(ask,logger,'REUSE for future exact matches, JOB for this posting only, or CANCEL: ',['REUSE','JOB','CANCEL']);
+ if(scope==='CANCEL')return 'CANCEL';
+ if(scope==='REUSE'){records.unshift(saveAnswer(root,job,q,value,'reusable'));logger.log('Saved reusable answer.');}
+ return 'SAVED';
+}
+async function collectOne(root,job,q,ask,logger,records){
+ logger.log(q.question);
+ const free=['text','textarea','number','reference'].includes(q.type);
+ q.options.forEach((option,i)=>logger.log('  '+(i+1)+'. '+option));
+ for(;;){
+  const response=await input(ask,free?'Enter your truthful answer, SKIP or CANCEL: ':'Choose exact option number(s), SKIP or CANCEL: ');
+  if(response.toUpperCase()==='CANCEL')return {cancel:true};
+  if(response.toUpperCase()==='SKIP')return {};
+  const value=free?(response&&(q.type!=='number'||/^-?\d+(?:\.\d+)?$/.test(response))?response:null):selectedOptions(q,response);
+  if(value===null){logger.log('Invalid answer. Nothing saved.');continue;}
+  const result=await confirmAndSave(root,job,q,value,ask,logger,records);
+  if(result==='CANCEL')return {cancel:true};
+  if(result==='EDIT')continue;
+  return result==='SAVED'?{value}:{};
+ }
+}
 async function collectJobAnswers(root,job,ask,logger,records){
  const answers={};
+ const previous=records.filter(r=>r.jobUrl===job.url);
+ if(previous.length){
+  logger.log('Previously saved answers for this posting:');
+  const seen=new Set();
+  for(const r of previous){
+   const key=JSON.stringify([r.question,r.type,r.options]);
+   if(seen.has(key))continue;seen.add(key);
+   logger.log('  '+r.question+' = '+[].concat(r.answer).join(', ')+(r.type==='reference'?' [reference only]':''));
+  }
+ }
  for(const q of job.questions.filter(x=>!x.manualOnly&&!manualOnlyQuestion(x.question))){
   const existing=matchingAnswer(records,job,q);
   if(existing){logger.log(q.question+' [saved: '+[].concat(existing.answer).join(', ')+']');answers[q.question]=existing.answer;continue;}
   if(q.hasSavedAnswer)continue;
-  logger.log(q.question);
-  q.options.forEach((option,i)=>logger.log('  '+(i+1)+'. '+option));
-  for(;;){
-   const raw=await ask('Choose exact option number(s), SKIP if unknown/not applicable, or CANCEL: ');
-   if(typeof raw!=='string')throw Error('Screening input closed; previously saved answers retained.');
-   const response=raw.trim();
-   if(response.toUpperCase()==='CANCEL')return null;
-   if(response.toUpperCase()==='SKIP')break;
-   const value=selectedOptions(q,response);
-   if(value!==null){
-    // Save immediately, before any later prompt or cancellation.
-    const record=saveAnswer(root,job,q,value);records.unshift(record);answers[q.question]=value;
-    logger.log('Saved question and answer for this posting.');
-    const scope=await choose(ask,logger,'Type REUSE if this answer is valid for future employers with the exact same question and choices, JOB to keep posting-only, or CANCEL: ',['REUSE','JOB','CANCEL']);
-    if(scope==='CANCEL')return null;
-    if(scope==='REUSE'){records.unshift(saveAnswer(root,job,q,value,'reusable'));logger.log('Saved reusable answer.');}
-    break;
-   }
-   logger.log('Invalid option. No answer saved.');
-  }
+  const result=await collectOne(root,job,q,ask,logger,records);
+  if(result.cancel)return null;
+  if(result.value!==undefined)answers[q.question]=result.value;
  }
- return answers;
+ // The old review artifacts often have no structured choices. Let the operator
+ // transcribe the actual employer question, never a truncated blocker label.
+ for(;;){
+  const question=await input(ask,'Enter exact missing question from the employer form, or DONE to return to menu, CANCEL to stop: ');
+  if(question.toUpperCase()==='CANCEL')return null;
+  if(question.toUpperCase()==='DONE')return answers;
+  if(!question||manualOnlyQuestion(question)||protectedQuestion.test(question)){logger.log('Empty or sensitive/legal question; handle directly on the employer form. Do not enter passwords or sensitive identifiers.');continue;}
+  const type=await choose(ask,logger,'Field type: TEXT, TEXTAREA, NUMBER, DROPDOWN, SINGLE, MULTI, REFERENCE (notes only), or CANCEL: ',['TEXT','TEXTAREA','NUMBER','DROPDOWN','SINGLE','MULTI','REFERENCE','CANCEL']);
+  if(type==='CANCEL')return null;
+  const q={question,type:({SINGLE:'single-select',MULTI:'multi-select'})[type]||type.toLowerCase(),options:[]};
+  if(['DROPDOWN','SINGLE','MULTI'].includes(type)){
+   const raw=await input(ask,'Copy ALL exact available choices separated by |, or CANCEL: ');
+   if(raw.toUpperCase()==='CANCEL')return null;
+   q.options=[...new Set(raw.split('|').map(x=>x.trim()).filter(Boolean))];
+   if(q.options.length<2){logger.log('Need at least two exact choices. Use REFERENCE if choices are unavailable.');continue;}
+  }
+  const result=await collectOne(root,job,q,ask,logger,records);
+  if(result.cancel)return null;
+  if(result.value!==undefined)answers[q.question]=result.value;
+ }
 }
 export async function runReadiness({root,config,profile,ask=defaultAsk,logger=console,probe=probeGmail,queue=buildReadinessQueue,onStage=()=>{}}){
  const report={createdAt:new Date().toISOString(),proceed:false,heldUrls:[],decisions:[]};
@@ -150,14 +195,17 @@ export async function runReadiness({root,config,profile,ask=defaultAsk,logger=co
   for(const question of job.questions){
    logger.log('  '+question.question+' | '+question.options.join(' / ')+(question.manualOnly?' [manual only]':question.hasSavedAnswer?' [saved answer exists]':''));
   }
-  if(!job.questions.length)logger.log('No exact answer choices were captured for this posting. Review the actual form in Chrome; do not guess.');
+  if(!job.questions.length)logger.log('No exact choices captured. Choose ANSWER to copy the missing question and answer from the employer form.');
   logger.log('Resolve remaining issues in Chrome or EDIT_PROFILE.bat. If you submitted or are unsure, HOLD it. Never retry a possible submission.');
-  if(job.questions.some(q=>!q.manualOnly&&!q.hasSavedAnswer)){
+  let answer;
+  for(;;){
+   answer=await choose(ask,logger,'ANSWER to enter/save missing questions, PREPARED if resolved and definitely NOT submitted, HOLD to exclude, REVIEWED if handled manually, or CANCEL: ',['ANSWER','PREPARED','HOLD','REVIEWED','CANCEL']);
+   if(answer!=='ANSWER')break;
    const choices=await collectJobAnswers(root,job,ask,logger,records);
    if(choices===null)return finish();
-   jobAnswers.set(job.url,choices);
+   jobAnswers.set(job.url,{...jobAnswers.get(job.url),...choices});
+   logger.log('Saved answers are retained. Resolve any remaining fields before marking PREPARED.');
   }
-  const answer=await choose(ask,logger,'Type PREPARED if resolved and definitely NOT submitted, HOLD to exclude, REVIEWED if handled manually (also excludes), or CANCEL: ',['PREPARED','HOLD','REVIEWED','CANCEL']);
   if(answer==='CANCEL')return finish();
   if(answer==='PREPARED'){
    if(/legal acknowledgement|consent/i.test(job.blocker)||job.questions.some(q=>q.manualOnly)){

@@ -57,7 +57,7 @@ test('queue ignores protected, superseded and technical cases; captures actual u
 test('exact screening choices are job scoped and never written into readiness report',async()=>{
  const root=temp();try{
  const job={url:'https://example.test/1',blocker:'Required fields',questions:[{question:'Work preference?',type:'single-select',options:['Remote','Hybrid']},{question:'Consent?',type:'single-select',options:['Yes','No'],manualOnly:true}]};
- const answers=['invalid','1','JOB','HOLD','START'];
+ const answers=['ANSWER','invalid','1','SAVE','JOB','DONE','HOLD','START'];
  const r=await runReadiness({root,config:{},profile:{},logger:quiet,probe:async()=>({ok:true}),queue:()=>({jobs:[job],technical:[]}),ask:async()=>answers.shift()});
  assert.deepEqual(r.jobAnswers.get(job.url),{'Work preference?':'Remote'});
  assert.equal(JSON.parse(fs.readFileSync(path.join(root,'outbox','readiness-report.json'))).jobAnswers,undefined);

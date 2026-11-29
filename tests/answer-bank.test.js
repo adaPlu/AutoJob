@@ -29,7 +29,7 @@ test('answer survives cancel, subsequent run recognizes it, invalid command repr
  const root=temp();try{
  const j={...job,blocker:'Required fields',questions:[q]};
  const run=answers=>runReadiness({root,config:{},profile:{},logger:{log(){},warn(){}},probe:async()=>({ok:true}),queue:()=>({jobs:[j],technical:[]}),ask:async()=>answers.shift()});
- const canceled=await run(['1','CANCEL']);assert.equal(canceled.proceed,false);assert.equal(readAnswers(root)[0].answer,'Remote');
+ const canceled=await run(['ANSWER','1','SAVE','CANCEL']);assert.equal(canceled.proceed,false);assert.equal(readAnswers(root)[0].answer,'Remote');
  const r=await run(['bad command','PREPARED','bad start','START']);assert.equal(r.proceed,true);
  }finally{fs.rmSync(root,{recursive:true,force:true});}
 });
@@ -56,5 +56,44 @@ test('live native dropdown captures and reuses exact choices; changed options re
  await page.setContent(radios(['Remote','Hybrid']));
  assert.equal(await fillStoredScreening(scope,job,readAnswers(root)),0);
  assert.equal(await page.locator('input[value="Remote"]').isChecked(),false);
+ await page.setContent('<form><label for="notice">What is your notice period?</label><input id="notice" required></form>');
+ const [text]=await collectScreeningReview(scope);
+ assert.equal(text.type,'text');assert.equal(text.question,'What is your notice period?');
+ saveAnswer(root,job,text,'Two weeks','reusable');
+ assert.equal(await fillStoredScreening(scope,job,readAnswers(root)),1);
+ assert.equal(await page.locator('#notice').inputValue(),'Two weeks');
+ await page.setContent('<form><label for="notice">What is your minimum salary?</label><input id="notice" required></form>');
+ assert.equal(await fillStoredScreening(scope,job,readAnswers(root)),0);
  }finally{await browser.close();fs.rmSync(root,{recursive:true,force:true});}
+});
+
+test('ANSWER menu works when no captured questions exist; saves exact manual question and text',async()=>{
+ const root=temp();try{
+ const j={...job,blocker:'Required fields',questions:[]};
+ const inputs=['ANSWER','What is your preferred work setup?','TEXT','Remote','SAVE','REUSE','DONE','PREPARED','START'];
+ const r=await runReadiness({root,config:{},profile:{},logger:{log(){},warn(){}},probe:async()=>({ok:true}),queue:()=>({jobs:[j],technical:[]}),ask:async()=>inputs.shift()});
+ assert.equal(r.proceed,true);assert.equal(inputs.length,0);
+ const q={question:'What is your preferred work setup?',type:'text',options:[]};
+ assert.equal(matchingAnswer(readAnswers(root),{url:'https://example.test/other'},q).answer,'Remote');
+ assert.equal(matchingAnswer(readAnswers(root),job,{...q,question:'What is your preferred work schedule?'}),null);
+ }finally{fs.rmSync(root,{recursive:true,force:true});}
+});
+test('manual reference is saved but never automatically filled',()=>{
+ const root=temp();try{
+ const q={question:'What is your notice period?',type:'reference',options:[]};
+ saveAnswer(root,job,q,'Example answer');
+ assert.equal(readAnswers(root)[0].answer,'Example answer');assert.equal(matchingAnswer(readAnswers(root),job,q),null);
+ }finally{fs.rmSync(root,{recursive:true,force:true});}
+});
+
+test('manual dropdown answer is saved with full options and returns to posting menu',async()=>{
+ const root=temp();try{
+ const j={...job,blocker:'Required fields',questions:[]};
+ const inputs=['ANSWER','What is your preferred work setup?','DROPDOWN','Remote | Hybrid | Onsite','1','SAVE','REUSE','DONE','HOLD','START'];
+ const r=await runReadiness({root,config:{},profile:{},logger:{log(){},warn(){}},probe:async()=>({ok:true}),queue:()=>({jobs:[j],technical:[]}),ask:async()=>inputs.shift()});
+ assert.equal(r.proceed,true);assert.deepEqual(r.heldUrls,[job.url]);
+ const q={question:'What is your preferred work setup?',type:'dropdown',options:['Remote','Hybrid','Onsite']};
+ assert.equal(matchingAnswer(readAnswers(root),{url:'https://example.test/other'},q).answer,'Remote');
+ assert.equal(matchingAnswer(readAnswers(root),job,{...q,options:['Remote','Hybrid']}),null);
+ }finally{fs.rmSync(root,{recursive:true,force:true});}
 });
