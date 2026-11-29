@@ -159,3 +159,19 @@ test('prelogin exposes waiting stage before manual READY and preserves cancellat
   assert.equal(stage.proceed,false);
  }finally{fs.rmSync(root,{recursive:true,force:true});}
 });
+
+
+test('mandatory readiness rechecks blocked session and requires confirmation of unknown sessions',async()=>{
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'job-ready-session-'));
+ const state={url:'https://www.linkedin.com/login',signals:{passwordVisible:true}};
+ const prompts=[];
+ try{
+  const stage=await runPreLogin({context:contextWithStates([state]),root,config:{sources:['linkedin'],preLogin:{requireOperatorReadiness:true,requireAllAccountSessions:true}},logger:{log(){},warn(){}},ask:async prompt=>{
+   prompts.push(prompt);
+   if(prompts.length===1)return 'READY';
+   if(prompts.length===2){state.url='https://www.linkedin.com/feed/';state.signals={};return 'RECHECK';}
+   return 'SESSIONS READY';
+  }});
+  assert.equal(stage.proceed,true);assert.equal(stage.report.sites[0].operatorConfirmed,true);assert.equal(prompts.length,3);
+ }finally{fs.rmSync(root,{recursive:true,force:true});}
+});

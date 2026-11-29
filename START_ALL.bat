@@ -44,7 +44,7 @@ if errorlevel 1 goto :failed
 echo.
 echo Step 3/5: Open all job accounts, verify sign-ins, then search and apply.
 echo IMPORTANT: Sign into websites and Simplify in Chrome when requested.
-echo Type READY once after signing in. AUTO-ENABLED sites run automatically even when sign-in cannot be verified.
+echo Type READY to check sessions, then resolve all readiness prompts. START authorizes the live run.
 echo Passwords, one-time codes, and CAPTCHAs are always completed in Chrome, not this terminal.
 echo.
 node src\index.js

@@ -14,6 +14,7 @@ import { inspectConfiguration, requirePreflight } from './preflight.js';
 import { runPreLogin } from './prelogin.js';
 import { verifyGmailReceipts } from './gmail-verification.js';
 import { createRunBudget } from './run-budget.js';
+import { runReadiness,buildReadinessQueue,probeGmail,writeReadinessReport } from './readiness.js';
 
 const here=path.dirname(fileURLToPath(import.meta.url));
 const root=path.resolve(here,'..');
@@ -24,6 +25,7 @@ const onlyPreflight=flags.has('--preflight');
 const onlyPlan=flags.has('--plan');
 const onlyPlanSummary=flags.has('--plan-summary');
 const onlyPreLogin=flags.has('--prelogin-only');
+const onlyReadiness=flags.has('--readiness-report');
 const configArg=process.argv.slice(2).find(x=>!x.startsWith('--'));
 const configPath=configArg?path.resolve(configArg):path.join(root,'config.json');
 if(!fs.existsSync(configPath)){console.error('Missing config.json. Copy config.example.json and complete required settings.');process.exit(1);}
@@ -38,7 +40,7 @@ if (config._bundleVersion !== BUNDLE_VERSION) {
 }
 const profilePath=resolveFromRoot(root,config.profileFile||'profile.json');
 if(!fs.existsSync(profilePath)){console.error(`Missing applicant profile: ${profilePath}`);process.exit(1);}
-const profile=loadJson(profilePath);
+let profile=loadJson(profilePath);
 const resumePath=config.resumePath?resolveFromRoot(root,config.resumePath):'';
 console.log(`Applicant profile: ${profilePath}`);
 console.log(`Resume file: ${resumePath || '(not configured)'}`);
@@ -53,6 +55,13 @@ if (onlyPlan || onlyPlanSummary) {
     console.log(JSON.stringify({requestedSearchBudget:plan.searchBudget,plannedBrowserSearches:plan.browserTasks.length,configuredSources:plan.sourceCount,feedSources:plan.feeds.map(x=>x.source),browserSearchesBySource:distribution,maxApplicationAttempts:config.maxJobsPerRun,searchesAreMaximumNotGuaranteed:true},null,2));
   } else console.log(JSON.stringify(plan,null,2));
   process.exit(0);
+}
+
+if(onlyReadiness){
+ const report={createdAt:new Date().toISOString(),gmail:await probeGmail(root,config),...buildReadinessQueue(root,config,profile),proceed:false};
+ writeReadinessReport(root,report);
+ console.log(JSON.stringify({gmail:report.gmail,operatorReviewJobs:report.jobs.length,technicalIssues:report.technical.length,report:'outbox/readiness-report.json'},null,2));
+ process.exit(0);
 }
 
 // Keep the last completed summary intact, but expose this invocation's state
@@ -97,7 +106,7 @@ catch(error){console.error('Cannot connect to Chrome. Run START_CHROME.bat first
 let loginStage;
 try {
   runStatus('opening-login-sites');
-  loginStage=await runPreLogin({context,config,root,onAwaitReady:()=>runStatus('waiting-for-ready','Complete sign-ins in Chrome and type READY in the AutoJob window.')});
+  loginStage=await runPreLogin({context,config:!dryRun?{...config,preLogin:{...config.preLogin,enabled:true,requireAllAccountSessions:true,requireOperatorReadiness:true}}:config,root,onAwaitReady:()=>runStatus('waiting-for-ready','Complete sign-ins in Chrome and type READY in the AutoJob window.')});
   if(!loginStage.proceed){finishStatus('login-canceled-or-blocked','Login stage did not authorize discovery.');await browser.close().catch(()=>{});process.exit(2);}
 } catch(error) {
   console.error(`PRE-LOGIN FAILED: ${error.message||error}`);
@@ -109,6 +118,20 @@ if(onlyPreLogin){
   console.log('PRE-LOGIN CHECK COMPLETE. Your Chrome login profile is saved locally.');
   await browser.close().catch(()=>{});
   process.exit(0);
+}
+let heldUrls=new Set(),jobAnswers=new Map();
+if(!dryRun){
+ try{
+  runStatus('waiting-for-readiness','Complete Gmail, screening and extension review; explicit START required.');
+  const readiness=await runReadiness({root,config,profile});
+  if(!readiness.proceed){finishStatus('readiness-canceled','No search or submission started.');await loginStage.releaseLoginTabs?.();await loginStage.searchPage?.close().catch(()=>{});await browser.close().catch(()=>{});process.exit(2);}
+  heldUrls=new Set(readiness.heldUrls.map(url=>normalizeUrl(url,url)||url));
+  jobAnswers=readiness.jobAnswers;
+  profile=loadJson(profilePath);
+  requirePreflight(inspectConfiguration(config,profile,resumePath,{dryRun}));
+ }catch(error){
+  console.error('READINESS FAILED: '+String(error.message||error));finishStatus('readiness-failed','No search or submission started.');await browser.close().catch(()=>{});process.exit(2);
+ }
 }
 const blockedSources=new Set(loginStage.blockedSources||[]);
 const runConfig=dryRun?{...config,autoSubmit:false}:config;
@@ -164,6 +187,7 @@ try {
 async function attempt(job){
   const url=normalizeUrl(job.url,job.url);
   if(!url || seen.has(url) || budget.exhausted) return false;
+  if(heldUrls.has(url)){recordSkip('operator-readiness-hold');return false;}
   if(blockedSources.has(job.source)){recordSkip(`prelogin-${job.source}-needs-signin`);return false;}
   seen.add(url);
   const previous=shouldSkipJob(url,history,ledger,maxAttempts);
@@ -177,7 +201,7 @@ async function attempt(job){
     const openedPages = new Set();
     const outcome=await runWithWatchdog({
       label:`application ${url}`, timeoutMs:watchdogMs,
-      task:({signal,progress})=>processJob({context,job:{...job,url},config:runConfig,profile,resumePath,outboxDir,fitScore:0,ledgerFile,signal,progress,onApplicationStarted:()=>{applicationStarted=true;},registerPage:p=>{openedPages.add(p);if(signal.aborted)p.close({runBeforeUnload:false}).catch(()=>{});}}),
+      task:({signal,progress})=>processJob({context,job:{...job,url},config:runConfig,profile:{...profile,applicationAnswers:{...profile.applicationAnswers,...jobAnswers.get(url)}},resumePath,outboxDir,fitScore:0,ledgerFile,signal,progress,onApplicationStarted:()=>{applicationStarted=true;},registerPage:p=>{openedPages.add(p);if(signal.aborted)p.close({runBeforeUnload:false}).catch(()=>{});}}),
       onTimeout:()=>Promise.allSettled([...openedPages].map(p=>p.close({runBeforeUnload:false})))
     });
     if (outcome.timedOut) {
