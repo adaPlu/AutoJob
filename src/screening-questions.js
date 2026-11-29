@@ -73,11 +73,11 @@ export async function fillExplicitScreeningChoices(root, applicationAnswers={},s
 
 // Capture only prompts and options (not entered answers, resume, contact details).
 // This file is stored beneath gitignored outbox/ for manual review.
-const textFields='input[required]:not([type]),input[required][type="text"],input[required][type="number"],textarea[required],input[aria-required="true"][type="text"],input[aria-required="true"][type="number"],textarea[aria-required="true"]';
+const textFields='input[required]:not([type]):not([role="combobox"]),input[required][type="text"]:not([role="combobox"]),input[required][type="number"],textarea[required],input[aria-required="true"][type="text"]:not([role="combobox"]),input[aria-required="true"][type="number"],textarea[aria-required="true"]';
 async function textFieldInfo(el){
  return el.evaluate(e=>{
   const label=[...(e.labels||[])].map(l=>l.textContent||'').join(' ')||e.getAttribute('aria-label')||String(e.getAttribute('aria-labelledby')||'').split(/\s+/).map(id=>e.ownerDocument.getElementById(id)?.textContent||'').join(' ');
-  return {question:label.replace(/\s+/g,' ').trim(),type:e.tagName==='TEXTAREA'?'textarea':e.type==='number'?'number':'text',options:[],answered:!!String(e.value||'').trim(),readOnly:e.readOnly};
+  return {question:label.replace(/\s+/g,' ').trim(),type:e.tagName==='TEXTAREA'?'textarea':e.type==='number'?'number':'text',options:[],required:true,answered:!!String(e.value||'').trim(),readOnly:e.readOnly};
  }).catch(()=>null);
 }
 export async function collectScreeningReview(root){
@@ -86,17 +86,18 @@ export async function collectScreeningReview(root){
     for(const e of els.slice(0,180)){
       if(e.disabled || e.getAttribute('type')==='hidden'||(!e.getClientRects().length&&![...(e.labels||[])].some(l=>l.getClientRects().length))||getComputedStyle(e).visibility==='hidden')continue;
       const group=e.closest('fieldset,[role="radiogroup"],[role="group"],.application-question,.form-group,[data-automation-id="formField"],[data-testid*="question" i]');
-      if(!group&&e.tagName!=='SELECT')continue;
+      if(!group&&e.tagName!=='SELECT'&&e.getAttribute('role')!=='combobox')continue;
       const aria=group?.getAttribute('aria-label')||'';
       const linked=String(group?.getAttribute('aria-labelledby')||'').split(/\s+/).map(id=>e.ownerDocument.getElementById(id)?.textContent||'').join(' ');
       const head=group?.querySelector('legend,[data-automation-id*="label"],[data-testid*="question-label" i],.application-label,.question-title,.question-label,h2,h3,h4')?.textContent||'';
       const direct=([...e.labels||[]].map(x=>x.textContent||'').join(' ')||e.getAttribute('aria-label')||'');
-      const question=String(e.tagName==='SELECT'?(direct||aria||linked||head||''):(aria||linked||head||'')).replace(/\s+/g,' ').trim().slice(0,280);
+      const question=String((e.tagName==='SELECT'||e.getAttribute('role')==='combobox')?(direct||aria||linked||head||''):(aria||linked||head||'')).replace(/\s+/g,' ').trim().slice(0,280);
       if(!question)continue;
       const kind=(e.getAttribute('role')||e.getAttribute('type')||e.tagName).toLowerCase();
       const selected=e.checked===true||e.getAttribute('aria-checked')==='true';
       const label=([...(e.labels||[])].map(x=>x.textContent||'').join(' ')||e.closest('label')?.textContent||e.getAttribute('aria-label')||e.getAttribute('data-value')||'').replace(/\s+/g,' ').trim().slice(0,180);
-      const entry=out.get(question)||{question,type:kind==='checkbox'?'multi-select':kind==='radio'?'single-select':'dropdown',options:[],answered:false};
+      const entry=out.get(question)||{question,type:kind==='checkbox'?'multi-select':kind==='radio'?'single-select':'dropdown',options:[],answered:false,required:false};
+      entry.required=entry.required||e.required===true||e.getAttribute('aria-required')==='true'||group?.getAttribute('aria-required')==='true'||/[*\u2731\u2733]\s*$/.test(question);
       if(e.tagName==='SELECT'){
         for(const opt of [...e.options].slice(0,80)){
           const choice=String(opt.textContent||'').replace(/\s+/g,' ').trim().slice(0,180);
@@ -104,7 +105,7 @@ export async function collectScreeningReview(root){
         }
         const selectedOption=e.options[e.selectedIndex];
         if(e.value&&selectedOption&&!/^(select|choose|please|--)\b/i.test(selectedOption.textContent.trim()))entry.answered=true;
-      }else if(label&&!entry.options.includes(label))entry.options.push(label);
+      }else if(['radio','checkbox'].includes(kind)&&label&&!entry.options.includes(label))entry.options.push(label);
       if(selected)entry.answered=true;
       out.set(question,entry);
     }

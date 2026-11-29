@@ -7,6 +7,9 @@ import {readLog,applicationHistory,shouldSkipJob} from './log.js';
 import {hashJob,ledgerPath,readLedger} from './submission-ledger.js';
 import {normalizeUrl} from './discover.js';
 import {readAnswers,saveAnswer,matchingAnswer,manualOnlyQuestion} from './answer-bank.js';
+import {findApplicationScope} from './forms.js';
+import {collectScreeningReview} from './screening-questions.js';
+import {foreignLocationRestriction} from './eligibility.js';
 import {loadGmailOAuthClient,listGmailAccounts,authorizedToken,apiGet} from './gmail-client.js';
 
 const json=(file,fallback)=>{if(!fs.existsSync(file))return fallback;return JSON.parse(fs.readFileSync(file,'utf8'));};
@@ -94,76 +97,84 @@ async function input(ask,message){
  if(typeof raw!=='string')throw Error('Screening input closed; previously saved answers retained.');
  return raw.trim();
 }
-async function confirmAndSave(root,job,q,value,ask,logger,records){
- logger.log('Question: '+q.question+'\nAnswer: '+[].concat(value).join(', '));
- const confirm=await choose(ask,logger,'SAVE to confirm this truthful answer, EDIT to re-enter, SKIP or CANCEL: ',['SAVE','EDIT','SKIP','CANCEL']);
- if(confirm!=='SAVE')return confirm;
- records.unshift(saveAnswer(root,job,q,value));
- logger.log('Saved question and answer for this posting in data/screening-answers.');
- if(q.type==='reference'){logger.log('Reference only: no automatic fill until an exact supported field is recorded.');return 'SAVED';}
- const scope=await choose(ask,logger,'REUSE for future exact matches, JOB for this posting only, or CANCEL: ',['REUSE','JOB','CANCEL']);
- if(scope==='CANCEL')return 'CANCEL';
- if(scope==='REUSE'){records.unshift(saveAnswer(root,job,q,value,'reusable'));logger.log('Saved reusable answer.');}
- return 'SAVED';
+// Old captures lacked required metadata. Accept only explicit required marks or
+// an exact required-blocker label; never turn an opaque/truncated label into a question.
+function isRequired(q,job){
+ if(q.required===true)return true;
+ if(q.required===false)return false;
+ if(/[*??]\s*$/.test(q.question))return true;
+ const prompt=norm(q.question);
+ return prompt.length>=8&&String(job.blocker||'').split(';').some(b=>{
+  const label=norm(b.replace(/^(?:Required fields need truthful answers:|Before submit:)\s*/i,'').replace(/^(?:Radio:|Unanswered checkbox group:)\s*/i,'').replace(/:\s*Please (?:fill out this field|select an item in the list)\.?$/i,''));
+  return label===prompt;
+ });
+}
+function supported(q){
+ return q.question&&q.question.length!==280&&Array.isArray(q.options)&&
+  (['text','textarea','number'].includes(q.type)||(['dropdown','single-select','multi-select'].includes(q.type)&&q.options.length>1));
+}
+function knownAnswer(records,job,q,profile){
+ if(matchingAnswer(records,job,q))return true;
+ const exact=s=>String(s??'').normalize('NFKC').trim().replace(/\s+/g,' ').toLowerCase();
+ const matches=Object.entries(profile.applicationAnswers||{}).filter(([p])=>exact(p)===exact(q.question));
+ if(matches.length!==1){
+  const label=exact(q.question).replace(/[*\u2731\u2733]\s*$/,'').trim();
+  const field=({'first name':'firstName','last name':'lastName','full name':'fullName','email':'email','email address':'email','phone':'phone','phone number':'phone','city':'city','state':'state','country':'country','postal code':'postalCode','zip code':'postalCode','linkedin':'linkedin','linkedin url':'linkedin','github':'github','github url':'github','portfolio':'portfolio'})[label];
+  if(!field||!String(profile[field]||'').trim())return false;
+  return ['text','textarea','number'].includes(q.type)||q.options.some(o=>exact(o)===exact(profile[field]));
+ }
+ const values=[].concat(matches[0][1]);
+ return ['text','textarea','number'].includes(q.type)?values.length===1&&typeof values[0]==='string'&&!!values[0].trim():values.length>0&&values.every(v=>q.options.some(o=>exact(o)===exact(v)));
+}
+export async function inspectMissingQuestions(context,job,profile){
+ // Only known direct ATS routes, in an owned tab. No Apply/Next/Submit clicks,
+ // no form filling, and no navigation of user-owned tabs.
+ let url;
+ try{url=new URL(job.url);}catch{return null;}
+ if(!['https:','http:'].includes(url.protocol))return null;
+ const host=url.hostname.toLowerCase();
+ if(!['jobs.lever.co','jobs.ashbyhq.com','boards.greenhouse.io','job-boards.greenhouse.io'].includes(host))return null;
+ if(host==='jobs.lever.co'||host==='jobs.ashbyhq.com'){
+  if(!/^\/[^/]+\/[a-f0-9-]{36}\/?(?:apply\/?)?$/i.test(url.pathname))return null;
+  url.pathname=url.pathname.replace(/\/apply\/?$/,'').replace(/\/$/,'')+'/apply';
+ }else if(!/^\/[^/]+\/jobs\/\d+\/?$/.test(url.pathname))return null;
+ url.protocol='https:';url.search='';url.hash='';
+ let page;
+ try{
+  page=await context.newPage();page.setDefaultTimeout(4000);
+  await page.goto(url.href,{waitUntil:'domcontentloaded',timeout:15000});
+  if(new URL(page.url()).hostname!==host)return null;
+  await page.waitForTimeout(750);
+  const text=await page.locator('body').innerText({timeout:4000});
+  if(foreignLocationRestriction(job.title,text,profile))return {ineligible:true,questions:[]};
+  const form=await findApplicationScope(page);
+  if(!form)return null;
+  return {questions:await collectScreeningReview(form.root)};
+ }catch(error){return {questions:[],inspectionError:String(error?.name||'Error')};}
+ finally{if(page)await page.close().catch(()=>{});}
 }
 async function collectOne(root,job,q,ask,logger,records){
- logger.log(q.question);
- const free=['text','textarea','number','reference'].includes(q.type);
+ logger.log('\n'+job.company+' | '+job.title+'\n'+q.question);
+ const free=['text','textarea','number'].includes(q.type);
  q.options.forEach((option,i)=>logger.log('  '+(i+1)+'. '+option));
  for(;;){
-  const response=await input(ask,free?'Enter your truthful answer, SKIP or CANCEL: ':'Choose exact option number(s), SKIP or CANCEL: ');
+  const response=await input(ask,free?'Answer (REUSE: answer for future exact matches; SKIP or CANCEL): ':'Option number(s) (REUSE: number for future exact matches; SKIP or CANCEL): ');
   if(response.toUpperCase()==='CANCEL')return {cancel:true};
   if(response.toUpperCase()==='SKIP')return {};
-  const value=free?(response&&(q.type!=='number'||/^-?\d+(?:\.\d+)?$/.test(response))?response:null):selectedOptions(q,response);
+  const reusable=/^REUSE:\s*/i.test(response);
+  const raw=response.replace(/^REUSE:\s*/i,'').trim();
+  let value=free?(raw&&(q.type!=='number'||/^-?\d+(?:\.\d+)?$/.test(raw))?raw:null):selectedOptions(q,raw);
+  if(!free&&value===null&&q.type!=='multi-select')value=q.options.find(o=>o.toLowerCase()===raw.toLowerCase())||null;
   if(value===null){logger.log('Invalid answer. Nothing saved.');continue;}
-  const result=await confirmAndSave(root,job,q,value,ask,logger,records);
-  if(result==='CANCEL')return {cancel:true};
-  if(result==='EDIT')continue;
-  return result==='SAVED'?{value}:{};
+  // Entering the answer is explicit confirmation. Employer-specific is default;
+  // REUSE: is explicit authorization to use the exact match at other employers.
+  const record=saveAnswer(root,job,q,value,reusable?'reusable':'posting');
+  records.unshift(record);
+  logger.log('Saved '+(reusable?'reusable':'posting-specific')+' answer.');
+  return {value};
  }
 }
-async function collectJobAnswers(root,job,ask,logger,records){
- const answers={};
- const previous=records.filter(r=>r.jobUrl===job.url);
- if(previous.length){
-  logger.log('Previously saved answers for this posting:');
-  const seen=new Set();
-  for(const r of previous){
-   const key=JSON.stringify([r.question,r.type,r.options]);
-   if(seen.has(key))continue;seen.add(key);
-   logger.log('  '+r.question+' = '+[].concat(r.answer).join(', ')+(r.type==='reference'?' [reference only]':''));
-  }
- }
- for(const q of job.questions.filter(x=>!x.manualOnly&&!manualOnlyQuestion(x.question))){
-  const existing=matchingAnswer(records,job,q);
-  if(existing){logger.log(q.question+' [saved: '+[].concat(existing.answer).join(', ')+']');answers[q.question]=existing.answer;continue;}
-  if(q.hasSavedAnswer)continue;
-  const result=await collectOne(root,job,q,ask,logger,records);
-  if(result.cancel)return null;
-  if(result.value!==undefined)answers[q.question]=result.value;
- }
- // The old review artifacts often have no structured choices. Let the operator
- // transcribe the actual employer question, never a truncated blocker label.
- for(;;){
-  const question=await input(ask,'Enter exact missing question from the employer form, or DONE to return to menu, CANCEL to stop: ');
-  if(question.toUpperCase()==='CANCEL')return null;
-  if(question.toUpperCase()==='DONE')return answers;
-  if(!question||manualOnlyQuestion(question)||protectedQuestion.test(question)){logger.log('Empty or sensitive/legal question; handle directly on the employer form. Do not enter passwords or sensitive identifiers.');continue;}
-  const type=await choose(ask,logger,'Field type: TEXT, TEXTAREA, NUMBER, DROPDOWN, SINGLE, MULTI, REFERENCE (notes only), or CANCEL: ',['TEXT','TEXTAREA','NUMBER','DROPDOWN','SINGLE','MULTI','REFERENCE','CANCEL']);
-  if(type==='CANCEL')return null;
-  const q={question,type:({SINGLE:'single-select',MULTI:'multi-select'})[type]||type.toLowerCase(),options:[]};
-  if(['DROPDOWN','SINGLE','MULTI'].includes(type)){
-   const raw=await input(ask,'Copy ALL exact available choices separated by |, or CANCEL: ');
-   if(raw.toUpperCase()==='CANCEL')return null;
-   q.options=[...new Set(raw.split('|').map(x=>x.trim()).filter(Boolean))];
-   if(q.options.length<2){logger.log('Need at least two exact choices. Use REFERENCE if choices are unavailable.');continue;}
-  }
-  const result=await collectOne(root,job,q,ask,logger,records);
-  if(result.cancel)return null;
-  if(result.value!==undefined)answers[q.question]=result.value;
- }
-}
-export async function runReadiness({root,config,profile,ask=defaultAsk,logger=console,probe=probeGmail,queue=buildReadinessQueue,onStage=()=>{}}){
+export async function runReadiness({root,config,profile,ask=defaultAsk,logger=console,probe=probeGmail,queue=buildReadinessQueue,onStage=()=>{},inspect=null}){
  const report={createdAt:new Date().toISOString(),proceed:false,heldUrls:[],decisions:[]};
  const jobAnswers=new Map(),records=readAnswers(root);
  const finish=()=>{writeReadinessReport(root,report);return {...report,jobAnswers};};
@@ -189,35 +200,43 @@ export async function runReadiness({root,config,profile,ask=defaultAsk,logger=co
  }
  writeReadinessReport(root,report);
  logger.log('Readiness report: outbox/readiness-report.json. '+q.jobs.length+' recent unresolved operator-review jobs; '+q.technical.length+' technical issues (not questions).');
+ report.questionsAsked=0;report.answersSaved=0;report.questionsReused=0;
  for(const [i,job] of q.jobs.entries()){
-  onStage('waiting-for-screening-review','Posting '+(i+1)+' of '+q.jobs.length+' ('+job.source+')');
-  logger.log('\n'+job.company+' | '+job.title+'\n'+job.url+'\n'+job.blocker);
-  for(const question of job.questions){
-   logger.log('  '+question.question+' | '+question.options.join(' / ')+(question.manualOnly?' [manual only]':question.hasSavedAnswer?' [saved answer exists]':''));
-  }
-  if(!job.questions.length)logger.log('No exact choices captured. Choose ANSWER to copy the missing question and answer from the employer form.');
-  logger.log('Resolve remaining issues in Chrome or EDIT_PROFILE.bat. If you submitted or are unsure, HOLD it. Never retry a possible submission.');
-  let answer;
-  for(;;){
-   answer=await choose(ask,logger,'ANSWER to enter/save missing questions, PREPARED if resolved and definitely NOT submitted, HOLD to exclude, REVIEWED if handled manually, or CANCEL: ',['ANSWER','PREPARED','HOLD','REVIEWED','CANCEL']);
-   if(answer!=='ANSWER')break;
-   const choices=await collectJobAnswers(root,job,ask,logger,records);
-   if(choices===null)return finish();
-   jobAnswers.set(job.url,{...jobAnswers.get(job.url),...choices});
-   logger.log('Saved answers are retained. Resolve any remaining fields before marking PREPARED.');
-  }
-  if(answer==='CANCEL')return finish();
-  if(answer==='PREPARED'){
-   if(/legal acknowledgement|consent/i.test(job.blocker)||job.questions.some(q=>q.manualOnly)){
-    logger.log('Legal/demographic choices must be handled on the employer form; this posting remains held.');
-    report.heldUrls.push(job.url);
-   }else{
-    logger.log('Operator marked prepared. Normal application safety checks still apply.');
+  let questions=job.questions||[];
+  const legal=/legal acknowledgement|consent/i.test(job.blocker||'');
+  const fieldBlocker=/required fields|before submit:|unanswered|truthful answers/i.test(job.blocker||'');
+  let inspection=null;
+  if(!legal&&fieldBlocker&&inspect){
+   onStage('inspecting-missing-questions','Posting '+(i+1)+' of '+q.jobs.length+' ('+job.source+')');
+   inspection=await inspect(job);
+   if(inspection&&Array.isArray(inspection.questions)&&!inspection.inspectionError){
+    questions=inspection.questions;
    }
-  }else report.heldUrls.push(job.url);
-  report.decisions.push({url:job.url,decision:answer});
+   job.questions=questions;
+  }
+  const required=questions.filter(q=>!q.answered&&isRequired(q,job));
+  const eligible=required.filter(q=>supported(q)&&!q.manualOnly&&!manualOnlyQuestion(q.question)&&!protectedQuestion.test(q.question));
+  let held=legal||!fieldBlocker||!!inspection?.ineligible||!eligible.length||required.some(q=>!eligible.includes(q));
+  let reason=inspection?.ineligible?'ineligible-location':legal?'manual-consent':!fieldBlocker?'non-question-blocker':!eligible.length?'no-reliably-captured-required-question':held?'unsupported-or-manual-question':'answers-ready-for-validation';
+  const answers={};
+  if(!legal&&fieldBlocker&&!inspection?.ineligible){
+   for(const question of eligible){
+    if(knownAnswer(records,job,question,profile)){report.questionsReused++;continue;}
+    onStage('waiting-for-screening-answer','Posting '+(i+1)+' of '+q.jobs.length+' ('+job.source+')');
+    report.questionsAsked++;
+    const result=await collectOne(root,job,question,ask,logger,records);
+    if(result.cancel)return finish();
+    if(result.value===undefined){held=true;reason='question-skipped';}
+    else{answers[question.question]=result.value;report.answersSaved++;}
+    writeReadinessReport(root,report);
+   }
+  }
+  jobAnswers.set(job.url,answers);
+  if(held)report.heldUrls.push(job.url);
+  report.decisions.push({url:job.url,decision:held?'AUTO-HOLD':'ANSWERS-READY',reason,inspectionError:inspection?.inspectionError||undefined});
   writeReadinessReport(root,report);
  }
+ logger.log('Question review complete: '+report.questionsAsked+' asked, '+report.answersSaved+' saved, '+report.questionsReused+' already known; '+report.heldUrls.length+' postings held automatically. See outbox/readiness-report.json.');
  if(config.simplifyCopilot?.enabled===true){
   onStage('waiting-for-simplify','Confirm extension readiness');
   logger.log('In dedicated Chrome, check chrome://extensions and confirm Simplify Copilot is enabled and signed in. This is operator confirmation, not an automated extension test.');
@@ -225,7 +244,7 @@ export async function runReadiness({root,config,profile,ask=defaultAsk,logger=co
   report.simplify='operator-confirmed';
  }
  onStage('waiting-for-start','Explicit START authorization required');
- logger.log('Known operator issues have been explicitly reviewed; held postings will not be attempted. New employer-specific blockers will still require review.');
+ logger.log('Known screening questions have been reviewed; held postings will not be attempted. New employer-specific blockers will still require review.');
  if(await choose(ask,logger,'Type START to authorize this live search/application run, or CANCEL: ',['START','CANCEL'])==='CANCEL')return finish();
  report.proceed=true;return finish();
 }

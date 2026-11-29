@@ -5,11 +5,11 @@ import os from 'node:os';
 import path from 'node:path';
 import {chromium} from 'playwright-core';
 import {saveAnswer,readAnswers,matchingAnswer} from '../src/answer-bank.js';
-import {runReadiness} from '../src/readiness.js';
+import {runReadiness,inspectMissingQuestions} from '../src/readiness.js';
 import {collectScreeningReview,fillStoredScreening} from '../src/screening-questions.js';
 const temp=()=>fs.mkdtempSync(path.join(os.tmpdir(),'autojob-answers-'));
 const job={url:'https://example.test/job/1',company:'Example'};
-const q={question:'What kind of work setup do you prefer?',type:'single-select',options:['Remote','Hybrid','Onsite']};
+const q={question:'What kind of work setup do you prefer?',required:true,type:'single-select',options:['Remote','Hybrid','Onsite']};
 test('persist exact questions and answers, default posting scope and explicit reusable scope',()=>{
  const root=temp();try{
  saveAnswer(root,job,q,'Remote');
@@ -29,8 +29,8 @@ test('answer survives cancel, subsequent run recognizes it, invalid command repr
  const root=temp();try{
  const j={...job,blocker:'Required fields',questions:[q]};
  const run=answers=>runReadiness({root,config:{},profile:{},logger:{log(){},warn(){}},probe:async()=>({ok:true}),queue:()=>({jobs:[j],technical:[]}),ask:async()=>answers.shift()});
- const canceled=await run(['ANSWER','1','SAVE','CANCEL']);assert.equal(canceled.proceed,false);assert.equal(readAnswers(root)[0].answer,'Remote');
- const r=await run(['bad command','PREPARED','bad start','START']);assert.equal(r.proceed,true);
+ const canceled=await run(['1','CANCEL']);assert.equal(canceled.proceed,false);assert.equal(readAnswers(root)[0].answer,'Remote');
+ const r=await run(['bad start','START']);assert.equal(r.proceed,true);
  }finally{fs.rmSync(root,{recursive:true,force:true});}
 });
 test('live native dropdown captures and reuses exact choices; changed options remain unanswered',{skip:process.env.RUN_BROWSER_TESTS!=='1'},async()=>{
@@ -41,7 +41,7 @@ test('live native dropdown captures and reuses exact choices; changed options re
  await page.setContent(form(q.options));
  const scope=page.locator('form');
  const [captured]=await collectScreeningReview(scope);
- assert.equal(captured.question,q.question);assert.equal(captured.answered,false);
+ assert.equal(captured.required,true);assert.equal(captured.question,q.question);assert.equal(captured.answered,false);
  saveAnswer(root,job,captured,'Remote','reusable');
  assert.equal(await fillStoredScreening(scope,job,readAnswers(root)),1);
  assert.equal(await page.locator('#pref').inputValue(),'Remote');
@@ -50,6 +50,7 @@ test('live native dropdown captures and reuses exact choices; changed options re
  assert.equal(await page.locator('#pref').inputValue(),'');
  const radios=options=>'<form><fieldset><legend>'+q.question+'</legend>'+options.map(x=>'<label><input type="radio" name="pref" value="'+x+'">'+x+'</label>').join('')+'</fieldset></form>';
  await page.setContent(radios(q.options));
+ assert.equal((await collectScreeningReview(scope))[0].required,false);
  saveAnswer(root,job,q,'Remote','reusable');
  assert.equal(await fillStoredScreening(scope,job,readAnswers(root)),1);
  assert.equal(await page.locator('input[value="Remote"]').isChecked(),true);
@@ -67,15 +68,16 @@ test('live native dropdown captures and reuses exact choices; changed options re
  }finally{await browser.close();fs.rmSync(root,{recursive:true,force:true});}
 });
 
-test('ANSWER menu works when no captured questions exist; saves exact manual question and text',async()=>{
+test('only new required questions are asked; saved, optional and answered questions are skipped',async()=>{
  const root=temp();try{
- const j={...job,blocker:'Required fields',questions:[]};
- const inputs=['ANSWER','What is your preferred work setup?','TEXT','Remote','SAVE','REUSE','DONE','PREPARED','START'];
+ const known={question:'What is your notice period?',type:'text',options:[],required:true};
+ const fresh={question:'What is your preferred work setup?',type:'text',options:[],required:true};
+ saveAnswer(root,job,known,'Two weeks','reusable');
+ const j={...job,blocker:'Required fields',questions:[known,fresh,{...fresh,question:'Optional note',required:false},{...fresh,question:'Already filled',answered:true}]};
+ const inputs=['REUSE: Remote','START'];
  const r=await runReadiness({root,config:{},profile:{},logger:{log(){},warn(){}},probe:async()=>({ok:true}),queue:()=>({jobs:[j],technical:[]}),ask:async()=>inputs.shift()});
- assert.equal(r.proceed,true);assert.equal(inputs.length,0);
- const q={question:'What is your preferred work setup?',type:'text',options:[]};
- assert.equal(matchingAnswer(readAnswers(root),{url:'https://example.test/other'},q).answer,'Remote');
- assert.equal(matchingAnswer(readAnswers(root),job,{...q,question:'What is your preferred work schedule?'}),null);
+ assert.equal(r.proceed,true);assert.equal(inputs.length,0);assert.equal(r.questionsAsked,1);assert.equal(r.questionsReused,1);
+ assert.equal(matchingAnswer(readAnswers(root),{url:'https://example.test/other'},fresh).answer,'Remote');
  }finally{fs.rmSync(root,{recursive:true,force:true});}
 });
 test('manual reference is saved but never automatically filled',()=>{
@@ -86,14 +88,44 @@ test('manual reference is saved but never automatically filled',()=>{
  }finally{fs.rmSync(root,{recursive:true,force:true});}
 });
 
-test('manual dropdown answer is saved with full options and returns to posting menu',async()=>{
+test('inspection captures missing question; reuse avoids asking again on another posting',async()=>{
  const root=temp();try{
  const j={...job,blocker:'Required fields',questions:[]};
- const inputs=['ANSWER','What is your preferred work setup?','DROPDOWN','Remote | Hybrid | Onsite','1','SAVE','REUSE','DONE','HOLD','START'];
- const r=await runReadiness({root,config:{},profile:{},logger:{log(){},warn(){}},probe:async()=>({ok:true}),queue:()=>({jobs:[j],technical:[]}),ask:async()=>inputs.shift()});
- assert.equal(r.proceed,true);assert.deepEqual(r.heldUrls,[job.url]);
- const q={question:'What is your preferred work setup?',type:'dropdown',options:['Remote','Hybrid','Onsite']};
- assert.equal(matchingAnswer(readAnswers(root),{url:'https://example.test/other'},q).answer,'Remote');
- assert.equal(matchingAnswer(readAnswers(root),job,{...q,options:['Remote','Hybrid']}),null);
+ const j2={...j,url:'https://example.test/2'};
+ const captured={question:'What is your preferred work setup?',required:true,type:'dropdown',options:['Remote','Hybrid','Onsite']};
+ const inputs=['REUSE: 1','START'];
+ const r=await runReadiness({root,config:{},profile:{},logger:{log(){},warn(){}},probe:async()=>({ok:true}),queue:()=>({jobs:[j,j2],technical:[]}),inspect:async()=>({questions:[captured]}),ask:async()=>inputs.shift()});
+ assert.equal(r.proceed,true);assert.deepEqual(r.heldUrls,[]);assert.equal(r.questionsAsked,1);assert.equal(r.questionsReused,1);
+ assert.equal(matchingAnswer(readAnswers(root),j2,captured).answer,'Remote');
+ assert.equal(matchingAnswer(readAnswers(root),job,{...captured,options:['Remote','Hybrid']}),null);
  }finally{fs.rmSync(root,{recursive:true,force:true});}
+});
+test('SKIP holds posting and does not save an answer',async()=>{
+ const root=temp();try{
+ const j={...job,blocker:'Required fields',questions:[q]};
+ const inputs=['SKIP','START'];
+ const r=await runReadiness({root,config:{},profile:{},logger:{log(){},warn(){}},probe:async()=>({ok:true}),queue:()=>({jobs:[j],technical:[]}),ask:async()=>inputs.shift()});
+ assert.equal(r.proceed,true);assert.deepEqual(r.heldUrls,[job.url]);assert.equal(readAnswers(root).length,0);
+ }finally{fs.rmSync(root,{recursive:true,force:true});}
+});
+
+test('read-only direct ATS inspection captures required questions without submitting or touching existing tabs',{skip:process.env.RUN_BROWSER_TESTS!=='1'},async()=>{
+ const browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH||'/usr/bin/chromium',headless:true,args:['--no-sandbox']});
+ try{
+ const ctx=await browser.newContext();
+ const existing=await ctx.newPage();await existing.setContent('<p>Existing tab</p>');
+ const url='https://jobs.lever.co/example/11111111-1111-1111-1111-111111111111';
+ let navigations=0;
+ await ctx.route('https://jobs.lever.co/**',route=>{
+  navigations++;
+  assert.equal(route.request().method(),'GET');
+  assert.equal(route.request().url(),url+'/apply');
+  return route.fulfill({contentType:'text/html',body:'<form><label for="name">Full name</label><input id="name" required><label for="email">Email</label><input id="email" type="email" required><label for="resume">Resume</label><input id="resume" type="file"><label for="notice">What is your notice period?</label><input id="notice" required><label for="optional">Optional note</label><input id="optional"><button type="submit">Submit application</button></form>'});
+ });
+ const result=await inspectMissingQuestions(ctx,{url,title:'Software Engineer'},{country:'United States'});
+ assert.equal(navigations,1);assert.ok(result?.questions?.some(q=>q.question==='What is your notice period?'&&q.required));
+ assert.ok(!result.questions.some(q=>q.question==='Optional note'));
+ assert.equal(ctx.pages().length,1);assert.equal(await existing.locator('p').innerText(),'Existing tab');
+ assert.equal(await inspectMissingQuestions(ctx,{url:'https://example.test/job'},{country:'United States'}),null);
+ }finally{await browser.close();}
 });
