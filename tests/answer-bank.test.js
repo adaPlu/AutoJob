@@ -48,5 +48,13 @@ test('live native dropdown captures and reuses exact choices; changed options re
  await page.setContent(form(['Remote','Hybrid']));
  assert.equal(await fillStoredScreening(scope,job,readAnswers(root)),0);
  assert.equal(await page.locator('#pref').inputValue(),'');
+ const radios=options=>'<form><fieldset><legend>'+q.question+'</legend>'+options.map(x=>'<label><input type="radio" name="pref" value="'+x+'">'+x+'</label>').join('')+'</fieldset></form>';
+ await page.setContent(radios(q.options));
+ saveAnswer(root,job,q,'Remote','reusable');
+ assert.equal(await fillStoredScreening(scope,job,readAnswers(root)),1);
+ assert.equal(await page.locator('input[value="Remote"]').isChecked(),true);
+ await page.setContent(radios(['Remote','Hybrid']));
+ assert.equal(await fillStoredScreening(scope,job,readAnswers(root)),0);
+ assert.equal(await page.locator('input[value="Remote"]').isChecked(),false);
  }finally{await browser.close();fs.rmSync(root,{recursive:true,force:true});}
 });

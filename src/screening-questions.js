@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Conservative autofill for complex employer screening controls.
 // An answer must explicitly match the QUESTION and an available OPTION.
+import {matchingAnswer} from './answer-bank.js';
 const norm=s=>String(s??'').replace(/\s+/g,' ').trim().toLowerCase().replace(/[^a-z0-9]+/g,' ').trim();
 const restricted=/\b(?:captcha|password|ssn|social security|date of birth|disab(?:ility|led)?|gender|pronouns|race|ethnic|veteran|criminal|conviction|signature|certif(?:y|ication)|attest|arbitration|terms|consent|agree|background check|security clearance|religio|national origin)\b/i;
 
@@ -29,7 +30,7 @@ function optionLabel(e) {
   return String(label).replace(/\s+/g,' ').trim().slice(0,180);
 }
 
-export async function fillExplicitScreeningChoices(root, applicationAnswers={}) {
+export async function fillExplicitScreeningChoices(root, applicationAnswers={},storedContext=null) {
   let filled=0;
   const controls=root.locator('input[type="radio"],input[type="checkbox"],[role="radio"],[role="checkbox"]');
   const count=Math.min(180,await controls.count().catch(()=>0));
@@ -50,9 +51,11 @@ export async function fillExplicitScreeningChoices(root, applicationAnswers={}) 
         value:e.getAttribute('data-value')||e.value||'',
         kind:e.getAttribute('role')||(e.getAttribute('type')||'').toLowerCase(),
         checked:e.getAttribute('aria-checked')==='true'||e.checked===true,
-        groupAlreadySelected:!!find?.querySelector('input[type="radio"]:checked,[role="radio"][aria-checked="true"]')};
+        groupAlreadySelected:!!find?.querySelector('input[type="radio"]:checked,[role="radio"][aria-checked="true"]'),
+        groupOptions:find?[...new Set([...find.querySelectorAll('input[type="radio"],input[type="checkbox"],[role="radio"],[role="checkbox"]')].filter(c=>!c.disabled).map(c=>([...(c.labels||[])].map(x=>x.textContent||'').join(' ')||c.closest('label')?.textContent||c.getAttribute('aria-label')||c.getAttribute('data-value')||'').replace(/\s+/g,' ').trim().slice(0,180)).filter(Boolean))]:[]};
     }).catch(()=>null);
     if(!info||info.checked||restricted.test(info.label))continue;
+    if(storedContext&&!matchingAnswer(storedContext.records,storedContext.job,{question:info.question,type:info.kind==='checkbox'?'multi-select':'single-select',options:info.groupOptions}))continue;
     const answers=exactScreeningChoices(info.question,applicationAnswers);
     if(!answers.length)continue;
     if(info.kind==='radio'&&(answers.length!==1||info.groupAlreadySelected))continue;
@@ -104,7 +107,6 @@ export async function collectScreeningReview(root){
 
 // Apply stored answers only after matching live question, type and full option set.
 export async function fillStoredScreening(root,job,records){
- const {matchingAnswer}=await import('./answer-bank.js');
  const questions=await collectScreeningReview(root);
  let filled=0;
  const choices={};
@@ -129,5 +131,5 @@ export async function fillStoredScreening(root,job,records){
    }
   }else choices[q.question]=saved.answer;
  }
- return filled+await fillExplicitScreeningChoices(root,choices);
+ return filled+await fillExplicitScreeningChoices(root,choices,{job,records});
 }
