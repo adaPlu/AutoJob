@@ -23,22 +23,22 @@ test('Gmail failure cancels before job review or start',async()=>{
  assert.equal(r.proceed,false);
  }finally{fs.rmSync(root,{recursive:true,force:true});}
 });
-test('readiness requires explicit job decisions, extension check and final START',async()=>{
+test('readiness auto-holds uncaptured postings, requires extension check and final START',async()=>{
  const root=temp();try{
  const job={url:'https://jobs.lever.co/example/123',company:'Example',questions:[],blocker:'Required fields'};
- const answers=['HOLD','SIMPLIFY READY','START'];
+ const answers=['SIMPLIFY READY','START'];
  const r=await runReadiness({root,config:{simplifyCopilot:{enabled:true}},profile:{},logger:quiet,probe:async()=>({ok:true}),queue:()=>({jobs:[job],technical:[]}),ask:async()=>answers.shift()});
  assert.equal(r.proceed,true);assert.deepEqual(r.heldUrls,[job.url]);assert.equal(answers.length,0);
  const canceled=await runReadiness({root,config:{},profile:{},logger:quiet,probe:async()=>({ok:true}),queue:()=>({jobs:[],technical:[]}),ask:async()=> 'CANCEL'});
  assert.equal(canceled.proceed,false);
  }finally{fs.rmSync(root,{recursive:true,force:true});}
 });
-test('prepared job may retry but legal review is held',async()=>{
+test('unidentified and legal blockers are automatically held without questions',async()=>{
  const root=temp();try{
  const jobs=[{url:'https://example.test/1',questions:[],blocker:'Required fields'},{url:'https://example.test/2',questions:[],blocker:'Legal acknowledgement'}];
- const answers=['PREPARED','PREPARED','START'];
+ const answers=['START'];
  const r=await runReadiness({root,config:{},profile:{},logger:quiet,probe:async()=>({ok:true}),queue:()=>({jobs,technical:[]}),ask:async()=>answers.shift()});
- assert.equal(r.proceed,true);assert.deepEqual(r.heldUrls,[jobs[1].url]);
+ assert.equal(r.proceed,true);assert.deepEqual(r.heldUrls,jobs.map(j=>j.url));
  }finally{fs.rmSync(root,{recursive:true,force:true});}
 });
 test('queue ignores protected, superseded and technical cases; captures actual unanswered options',()=>{
@@ -56,8 +56,8 @@ test('queue ignores protected, superseded and technical cases; captures actual u
 
 test('exact screening choices are job scoped and never written into readiness report',async()=>{
  const root=temp();try{
- const job={url:'https://example.test/1',blocker:'Required fields',questions:[{question:'Work preference?',type:'single-select',options:['Remote','Hybrid']},{question:'Consent?',type:'single-select',options:['Yes','No'],manualOnly:true}]};
- const answers=['ANSWER','invalid','1','SAVE','JOB','DONE','HOLD','START'];
+ const job={url:'https://example.test/1',blocker:'Required fields',questions:[{question:'Work preference?',required:true,type:'single-select',options:['Remote','Hybrid']},{question:'Consent?',required:true,type:'single-select',options:['Yes','No'],manualOnly:true}]};
+ const answers=['invalid','1','START'];
  const r=await runReadiness({root,config:{},profile:{},logger:quiet,probe:async()=>({ok:true}),queue:()=>({jobs:[job],technical:[]}),ask:async()=>answers.shift()});
  assert.deepEqual(r.jobAnswers.get(job.url),{'Work preference?':'Remote'});
  assert.equal(JSON.parse(fs.readFileSync(path.join(root,'outbox','readiness-report.json'))).jobAnswers,undefined);

@@ -14,7 +14,7 @@ import { inspectConfiguration, requirePreflight } from './preflight.js';
 import { runPreLogin } from './prelogin.js';
 import { verifyGmailReceipts } from './gmail-verification.js';
 import { createRunBudget } from './run-budget.js';
-import { runReadiness,buildReadinessQueue,probeGmail,writeReadinessReport } from './readiness.js';
+import { runReadiness,buildReadinessQueue,probeGmail,writeReadinessReport,inspectMissingQuestions } from './readiness.js';
 import { buildId,redact,errorDetails,saveDiagnostic } from './diagnostics.js';
 
 const here=path.dirname(fileURLToPath(import.meta.url));
@@ -136,7 +136,7 @@ let heldUrls=new Set();
 if(!dryRun){
  try{
   runStatus('waiting-for-readiness','Complete Gmail, screening and extension review; explicit START required.');
-  const readiness=await runReadiness({root,config,profile,onStage:(stage,detail)=>runStatus(stage,detail)});
+  const readiness=await runReadiness({root,config,profile,inspect:job=>inspectMissingQuestions(context,job,profile),onStage:(stage,detail)=>runStatus(stage,detail)});
   if(!readiness.proceed){finishStatus('readiness-canceled','No search or submission started.');await loginStage.releaseLoginTabs?.();await loginStage.searchPage?.close().catch(()=>{});await browser.close().catch(()=>{});process.exit(2);}
   heldUrls=new Set(readiness.heldUrls.map(url=>normalizeUrl(url,url)||url));
   profile=loadJson(profilePath);
