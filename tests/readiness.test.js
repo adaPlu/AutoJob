@@ -29,7 +29,7 @@ test('readiness requires explicit job decisions, extension check and final START
  const answers=['HOLD','SIMPLIFY READY','START'];
  const r=await runReadiness({root,config:{simplifyCopilot:{enabled:true}},profile:{},logger:quiet,probe:async()=>({ok:true}),queue:()=>({jobs:[job],technical:[]}),ask:async()=>answers.shift()});
  assert.equal(r.proceed,true);assert.deepEqual(r.heldUrls,[job.url]);assert.equal(answers.length,0);
- const canceled=await runReadiness({root,config:{},profile:{},logger:quiet,probe:async()=>({ok:true}),queue:()=>({jobs:[],technical:[]}),ask:async()=> 'READY'});
+ const canceled=await runReadiness({root,config:{},profile:{},logger:quiet,probe:async()=>({ok:true}),queue:()=>({jobs:[],technical:[]}),ask:async()=> 'CANCEL'});
  assert.equal(canceled.proceed,false);
  }finally{fs.rmSync(root,{recursive:true,force:true});}
 });
@@ -57,10 +57,11 @@ test('queue ignores protected, superseded and technical cases; captures actual u
 test('exact screening choices are job scoped and never written into readiness report',async()=>{
  const root=temp();try{
  const job={url:'https://example.test/1',blocker:'Required fields',questions:[{question:'Work preference?',type:'single-select',options:['Remote','Hybrid']},{question:'Consent?',type:'single-select',options:['Yes','No'],manualOnly:true}]};
- const answers=['ANSWER','1','HOLD','START'];
+ const answers=['invalid','1','JOB','HOLD','START'];
  const r=await runReadiness({root,config:{},profile:{},logger:quiet,probe:async()=>({ok:true}),queue:()=>({jobs:[job],technical:[]}),ask:async()=>answers.shift()});
  assert.deepEqual(r.jobAnswers.get(job.url),{'Work preference?':'Remote'});
  assert.equal(JSON.parse(fs.readFileSync(path.join(root,'outbox','readiness-report.json'))).jobAnswers,undefined);
+ assert.equal(fs.readdirSync(path.join(root,'data','screening-answers')).length,1);
  assert.equal(selectedOptions(job.questions[0],'1,2'),null);
  assert.equal(selectedOptions(job.questions[0],'3'),null);
  }finally{fs.rmSync(root,{recursive:true,force:true});}

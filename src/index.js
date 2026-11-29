@@ -132,14 +132,13 @@ if(onlyPreLogin){
   await browser.close().catch(()=>{});
   process.exit(0);
 }
-let heldUrls=new Set(),jobAnswers=new Map();
+let heldUrls=new Set();
 if(!dryRun){
  try{
   runStatus('waiting-for-readiness','Complete Gmail, screening and extension review; explicit START required.');
   const readiness=await runReadiness({root,config,profile,onStage:(stage,detail)=>runStatus(stage,detail)});
   if(!readiness.proceed){finishStatus('readiness-canceled','No search or submission started.');await loginStage.releaseLoginTabs?.();await loginStage.searchPage?.close().catch(()=>{});await browser.close().catch(()=>{});process.exit(2);}
   heldUrls=new Set(readiness.heldUrls.map(url=>normalizeUrl(url,url)||url));
-  jobAnswers=readiness.jobAnswers;
   profile=loadJson(profilePath);
   requirePreflight(inspectConfiguration(config,profile,resumePath,{dryRun}));
  }catch(error){
@@ -206,7 +205,7 @@ async function attempt(job){
     const openedPages = new Set();
     const outcome=await runWithWatchdog({
       label:`application ${url}`, timeoutMs:watchdogMs,
-      task:({signal,progress})=>processJob({context,job:{...job,url},config:runConfig,profile:{...profile,applicationAnswers:{...profile.applicationAnswers,...jobAnswers.get(url)}},resumePath,outboxDir,fitScore:0,ledgerFile,signal,progress,onApplicationStarted:()=>{applicationStarted=true;},registerPage:p=>{openedPages.add(p);if(signal.aborted)p.close({runBeforeUnload:false}).catch(()=>{});}}),
+      task:({signal,progress})=>processJob({context,job:{...job,url},config:runConfig,profile,resumePath,outboxDir,fitScore:0,ledgerFile,signal,progress,onApplicationStarted:()=>{applicationStarted=true;},registerPage:p=>{openedPages.add(p);if(signal.aborted)p.close({runBeforeUnload:false}).catch(()=>{});}}),
       onTimeout:()=>Promise.allSettled([...openedPages].map(p=>p.close({runBeforeUnload:false})))
     });
     if (outcome.timedOut) {

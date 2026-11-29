@@ -8,7 +8,8 @@ import {applicationGate} from './session.js';
 import { findApplicationScope, fillApplicationScope, inspectApplicationResume, getRequiredBlockers, getLegalConsentBlockers, formFingerprint, getAction, isAccountProfilePage, isProfileRedirect } from './forms.js';
 import { trySimplifyAutofill, trySimplifyStartApplicationOnPages, simplifySettings } from './simplify-copilot.js';
 import { handleSiteAcknowledgements } from './acknowledgements.js';
-import { collectScreeningReview } from './screening-questions.js';
+import {readAnswers} from './answer-bank.js';
+import { collectScreeningReview,fillStoredScreening } from './screening-questions.js';
 import { fillCoverLetterFields } from './cover-letter.js';
 import { shouldSkipLowFit, tailorResume } from './resume-tailoring.js';
 import { possibleDuplicate, employerFromPostingUrl } from './job-identity.js';
@@ -395,6 +396,7 @@ export async function processJob({context,job,config,profile,resumePath,outboxDi
         ? await inspectApplicationResume(form.root,resumePath)
         : await fillApplicationScope({root:form.root,profile,config,resumePath});
       result.fieldsFilled += filled.fills;
+      result.fieldsFilled += await fillStoredScreening(form.root,{url:job.url},readAnswers(path.dirname(outboxDir)));
       const resumeName=resumePath && fs.existsSync(resumePath) ? path.basename(resumePath):'';
       resumeEverVerified = resumeEverVerified || filled.resumeInfo.verified;
       if (resumeEverVerified) {result.resume_upload_verified='yes';result.resume_used=resumeName || filled.resumeInfo.filename;}
