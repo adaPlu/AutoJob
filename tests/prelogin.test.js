@@ -229,3 +229,11 @@ test('RECHECK never resets active login or challenge tab',async()=>{
  try{const stage=await runPreLogin({context,root,config:{sources:['indeed'],preLogin:{requireOperatorReadiness:true,requireAllAccountSessions:true}},logger:{log(){},warn(){}},ask:async()=>{if(++calls===1)return 'READY';if(calls===2)return 'RECHECK';return 'CANCEL';}});assert.equal(created,1);assert.equal(stage.proceed,false);assert.deepEqual(stage.blockedSources,['indeed']);
  }finally{fs.rmSync(root,{recursive:true,force:true});}
 });
+
+
+test('initial READY typo or empty entry does not silently cancel',async()=>{
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'job-ready-typo-'));
+ const replies=['','reday','READY'];
+ try{const stage=await runPreLogin({context:contextWithStates([{url:'https://www.linkedin.com/feed/',signals:{signOutVisible:true}}]),root,config:{sources:['linkedin']},ask:async()=>replies.shift(),logger:{log(){},warn(){}}});assert.equal(stage.proceed,true);assert.equal(replies.length,0);}
+ finally{fs.rmSync(root,{recursive:true,force:true});}
+});

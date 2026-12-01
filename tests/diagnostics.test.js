@@ -34,7 +34,11 @@ test('launcher records real child crash and exit code, not operator cancellation
   const file=path.join(root,'outbox','last-error.json');
   const saved=JSON.parse(fs.readFileSync(file,'utf8'));
   assert.equal(saved.stage,'fixture');assert.equal(saved.exitCode,1);assert.match(saved.error.message,/fixture failure/);assert.match(saved.error.stack,/child.js/);
-  fs.writeFileSync(child,'import fs from "node:fs";fs.writeFileSync("outbox/current-run-status.json",JSON.stringify({pid:process.pid,stage:"readiness-canceled"}));process.exit(2);');
-  const canceled=run();assert.equal(canceled.status,2);assert.deepEqual(JSON.parse(fs.readFileSync(file,'utf8')),saved);
+  fs.writeFileSync(child,'import fs from "node:fs";fs.writeFileSync("outbox/current-run-status.json",JSON.stringify({pid:process.pid,startedAt:new Date().toISOString(),stage:"readiness-canceled"}));process.exit(2);');
+  const canceled=run();assert.equal(canceled.status,2);assert.match(canceled.stdout,/Run canceled at operator readiness/);assert.deepEqual(JSON.parse(fs.readFileSync(file,'utf8')),saved);
+  const outcome=JSON.parse(fs.readFileSync(path.join(root,'outbox','launcher-fixture-result.json'),'utf8'));assert.equal(outcome.outcome,'canceled');assert.equal(outcome.diagnosticFile,undefined);
+  fs.writeFileSync(child,'process.exit(2);');
+  const unknown=spawnSync(process.execPath,['scripts/run-logged.js','live-run','child.js'],{cwd:root,encoding:'utf8',timeout:10000});
+  assert.equal(unknown.status,1);assert.equal(JSON.parse(fs.readFileSync(path.join(root,'outbox','launcher-live-run-result.json'),'utf8')).outcome,'failed');
  }finally{fs.rmSync(root,{recursive:true,force:true});}
 });

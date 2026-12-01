@@ -13,7 +13,7 @@ const esc=v=>'"'+String(v||'').replaceAll('"','""')+'"';
 const header=['timestamp','company','title','url','status','blocker'];
 const dest=path.join(root,'outbox','review-needed.csv');fs.mkdirSync(path.dirname(dest),{recursive:true});
 fs.writeFileSync(dest,[header.join(','),...actionable.map(r=>header.map(k=>esc(r[k])).join(','))].join('\n')+'\n');
-console.log(`Applications requiring review: ${actionable.length}`);
+console.log(`Historical applications requiring review (all runs): ${actionable.length}`);
 console.log(`Report: ${dest}`);
 for(const r of actionable.slice(0,20))console.log(`- ${r.status}: ${r.company||r.title||r.url}\n  ${(r.blocker||'').slice(0,240)}`);
 console.log('Do not rerun uncertain submissions until a confirmation screen or employer receipt is checked.');

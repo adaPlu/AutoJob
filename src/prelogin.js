@@ -132,7 +132,10 @@ export async function runPreLogin({context,config={},root,ask=defaultPrompt,logg
   let response;
   try{
     onAwaitReady();
-    response=(await ask('Type READY and press Enter to check sessions (or CANCEL to stop): ')).trim().toUpperCase();
+    do{
+      response=(await ask('Type READY and press Enter to check sessions (or CANCEL to stop): ')).trim().toUpperCase();
+      if(!['READY','CANCEL'].includes(response))logger.log('Please enter READY or CANCEL. The run has not started.');
+    }while(!['READY','CANCEL'].includes(response));
   }catch(error){
     for(const o of opened) await o.page?.close().catch(()=>{});
     if(isOperatorCancellation(error))return {enabled:true,proceed:false,blockedSources:[],report:null,plan};

@@ -405,3 +405,7 @@ Run `START_ALL.bat --monitored` for at most 50 posting inspections, 25 searches,
 ### Recover a blocked account readiness check
 
 `RECHECK` retries unresolved account sessions and recreates unavailable AutoJob-owned tabs; live login/MFA/CAPTCHA tabs are preserved. `PAUSE BLOCKED` explicitly excludes the currently listed blocked sources for this run only (including from screening readiness). Other unresolved sessions still require confirmation and the normal final `START` authorization. No credentials, challenges or screening answers are bypassed. `CANCEL` or Ctrl+C cancels readiness.
+
+### Current-run reporting
+
+The one-click launcher forwards monitored-mode limits to preflight. Exit code 2 is reserved for verified operator cancellation; the launcher stops without generating a misleading current-run report. Per-stage `outbox/launcher-*-result.json` records distinguish completed, canceled and failed invocations. Reports match current summary by PID, start time and build; older summaries and last-error diagnostics are retained as history, not presented as new failures. Legacy summaries without run identity remain historical.
