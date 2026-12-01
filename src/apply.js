@@ -9,7 +9,7 @@ import { findApplicationScope, fillApplicationScope, inspectApplicationResume, g
 import { trySimplifyAutofill, trySimplifyStartApplicationOnPages, simplifySettings } from './simplify-copilot.js';
 import { handleSiteAcknowledgements } from './acknowledgements.js';
 import {readAnswers} from './answer-bank.js';
-import { collectScreeningReview,fillStoredScreening } from './screening-questions.js';
+import { collectScreeningReview,fillStoredScreening,fillRoleAnswers } from './screening-questions.js';
 import { fillCoverLetterFields } from './cover-letter.js';
 import { shouldSkipLowFit, tailorResume } from './resume-tailoring.js';
 import { possibleDuplicate, employerFromPostingUrl } from './job-identity.js';
@@ -60,14 +60,14 @@ export async function getMeta(page,text='',config={},source=''){
     const postings=[];
     const walk=x=>{if(!x||typeof x!=='object')return;if(Array.isArray(x)){x.forEach(walk);return;}if([].concat(x['@type']||[]).includes('JobPosting'))postings.push({title:x.title,company:x.hiringOrganization?.name});if(x['@graph'])walk(x['@graph']);};
     for(const e of document.querySelectorAll('script[type="application/ld+json"]')){try{walk(JSON.parse(e.textContent));}catch{}}
-    return {titleTag:document.title,h1:[...document.querySelectorAll('h1')].filter(visible).map(e=>e.innerText.trim()).filter(Boolean),postings,bodyText:(document.body?.innerText||'').slice(0,24000),og:document.querySelector('meta[property="og:site_name"]')?.content||''};
+    return {titleTag:document.title,h1:[...document.querySelectorAll('h1')].filter(visible).map(e=>e.innerText.trim()).filter(Boolean),atsHeadings:[...document.querySelectorAll('.posting-headline h2,.posting-headline h1,.ashby-job-posting-heading,[data-testid=job-title],h1.app-title')].filter(visible).map(e=>e.innerText.trim()).filter(Boolean),postings,bodyText:(document.body?.innerText||'').slice(0,24000),og:document.querySelector('meta[property="og:site_name"]')?.content||''};
    }).catch(()=>null);
    if(!data)continue;
    // Multiple distinct structured postings indicate a listing/related-jobs page;
    // never pick the first one as the applicant's intended role.
    const unique=[...new Map(data.postings.filter(x=>typeof x.title==='string').map(x=>[x.title+'|'+x.company,x])).values()];
    const structured=unique.length===1&&isJobUrl(frame.url(),source)&&[data.bodyText,...data.h1].some(t=>String(t).toLowerCase().includes(unique[0].title.toLowerCase().replace(/^\[remote\]\s*/i,'')))?unique[0]:null;
-   const headings=data.h1.filter(t=>plausibleRoleTitle(t,config));
+   const headings=[...new Set([...data.h1,...data.atsHeadings].filter(t=>plausibleRoleTitle(t,config)))];
    const title=(structured&&plausibleRoleTitle(structured.title,config)?structured.title:headings.length===1?headings[0]:'');
    const og=/^(?:lever|greenhouse|ashby|workable|smartrecruiters|job portal)$/i.test(data.og)?'':data.og;
    const company=structured?.company||companyFromAtsUrl(frame.url())||og||text.match(/(?:^|\n)\s*(?:company|organization|employer)\s*:\s*([^\n]{2,80})/im)?.[1]?.trim()||'';
@@ -99,6 +99,12 @@ export async function clickApplicationEntry(page,patterns,seen=new Set()){
   for(const frame of postingFrames(page)){
    const url=frame.url();
    const controls=[];
+   if(/^https:\/\/(?:www\.)?jobicy\.com\/jobs\//i.test(url)){
+    const section=frame.locator('#job-application');
+    const gate=section.locator('button#jv-open-apply-auth');
+    if(await gate.isVisible().catch(()=>false))return {clicked:false,label:'Jobicy registration required',gate:'authentication-required'};
+    controls.push(section.getByRole('link',{name:/^apply now(?:\s*[^\w\s])*$/i}),section.getByRole('button',{name:/^apply now(?:\s*[^\w\s])*$/i}));
+   }
    if(/^https:\/\/(?:www\.)?jobright\.ai\/jobs\/info\//i.test(url))controls.push(frame.locator('button#apply-now-button-id').filter({hasText:/^\s*apply now\s*$/i}));
    if(/^https:\/\/jobs\.smartrecruiters\.com\//i.test(url))controls.push(frame.locator('a#st-apply[href*="/oneclick-ui/"]').filter({hasText:/^\s*i['?]m interested\s*$/i}));
    const names=[...patterns];
@@ -453,6 +459,7 @@ export async function processJob({context,job,config,profile,resumePath,outboxDi
         : await fillApplicationScope({root:form.root,profile,config,resumePath});
       result.fieldsFilled += filled.fills;
       result.fieldsFilled += await fillStoredScreening(form.root,{url:job.url},readAnswers(path.dirname(outboxDir)));
+      result.fieldsFilled += await fillRoleAnswers(form.root,{title:result.title,company:result.company},profile,original);
       const resumeName=resumePath && fs.existsSync(resumePath) ? path.basename(resumePath):'';
       resumeEverVerified = resumeEverVerified || filled.resumeInfo.verified;
       if (resumeEverVerified) {result.resume_upload_verified='yes';result.resume_used=resumeName || filled.resumeInfo.filename;}
@@ -485,6 +492,8 @@ export async function processJob({context,job,config,profile,resumePath,outboxDi
         await wait(900);
         const second=await fillApplicationScope({root:form.root,profile,config,resumePath});
         result.fieldsFilled += second.fills;
+        result.fieldsFilled += await fillStoredScreening(form.root,{url:job.url},readAnswers(path.dirname(outboxDir)));
+        result.fieldsFilled += await fillRoleAnswers(form.root,{title:result.title,company:result.company},profile,original);
         resumeEverVerified=resumeEverVerified || second.resumeInfo.verified;
         if(resumeEverVerified){result.resume_upload_verified='yes';result.resume_used=resumeName||second.resumeInfo.filename;}
         blockers=await getRequiredBlockers(form.root,resumePath);
@@ -579,6 +588,7 @@ export async function processJob({context,job,config,profile,resumePath,outboxDi
         const evidencePage=obs.page && !obs.page.isClosed() ? obs.page : activePage(pages,page);
         const artifact=await saveVerificationArtifact(evidencePage,outboxDir,job,result,obs);
         result.artifact_path=artifact.relative;
+        result.browserSuccessObserved=!!obs.text&&artifact.captured&&!obs.failure&&!obs.challenge;
         // Require evidence files as well as two confirmations before promoting to confirmed.
         result.status=classifyEvidence({submittedClick:attemptedClick,confirmationText:!!obs.text,
           confirmationUrlChanged:obs.successUrl,independentApplied:result.independentApplied,
@@ -595,7 +605,7 @@ export async function processJob({context,job,config,profile,resumePath,outboxDi
           ? 'Browser confirmation found, but a second independent confirmation or evidence artifact is missing.'
           : result.status==='submit-clicked-unverified' ? 'Final submit attempted; confirmation not detected. Check manually before retrying.'
           : result.verification_evidence);
-        updateLedger(ledgerFile,job.url,result.status,{artifact_path:artifact.relative,confirmation_url:result.confirmation_url});
+        updateLedger(ledgerFile,job.url,result.status,{artifact_path:artifact.relative,confirmation_url:result.confirmation_url,browserSuccessObserved:result.browserSuccessObserved});
         writeAhead=false;
         return result;
       }

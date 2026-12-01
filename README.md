@@ -397,3 +397,7 @@ Question-only readiness: direct ATS pages are inspected in temporary tabs withou
 
 ### Monitored pilot
 Run `START_ALL.bat --pilot` for at most 5 application workflows, 30 inspected postings and 12 searches. The pilot prioritizes repaired ATS/board adapters, preserves all normal readiness and duplicate checks, and does not change config.json. After any final submit click, transient file validation is not proof of failure: wait for authoritative confirmation and protect uncertain outcomes from automatic retry.
+
+### Expanded monitored test
+
+Run `START_ALL.bat --monitored` for at most 50 posting inspections, 25 searches, and 10 application workflows (lower private limits still apply). All manual readiness, eligibility, duplicate and final submission validation remain enabled. `outbox/desktop-assistance-queue.json` lists unresolved items for operator/remote desktop review; it is not an automatic desktop click executor. Employer-page evidence is separate from independent/email verification. Jobicy registration gates require manual account readiness.

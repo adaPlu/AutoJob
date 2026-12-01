@@ -7,7 +7,7 @@ import {readLog,applicationHistory,shouldSkipJob} from './log.js';
 import {hashJob,ledgerPath,readLedger} from './submission-ledger.js';
 import {normalizeUrl} from './discover.js';
 import {readAnswers,saveAnswer,matchingAnswer,manualOnlyQuestion} from './answer-bank.js';
-import {findApplicationScope} from './forms.js';
+import {findApplicationScope,answerForQuestion} from './forms.js';
 import {collectScreeningReview} from './screening-questions.js';
 import {foreignLocationRestriction} from './eligibility.js';
 import {loadGmailOAuthClient,listGmailAccounts,authorizedToken,apiGet} from './gmail-client.js';
@@ -113,14 +113,17 @@ function supported(q){
  return q.question&&q.question.length!==280&&Array.isArray(q.options)&&
   (['text','textarea','number'].includes(q.type)||(['dropdown','single-select','multi-select'].includes(q.type)&&q.options.length>1));
 }
-function knownAnswer(records,job,q,profile){
+function knownAnswer(records,job,q,profile,config){
  if(matchingAnswer(records,job,q))return true;
  const exact=s=>String(s??'').normalize('NFKC').trim().replace(/\s+/g,' ').toLowerCase();
  const matches=Object.entries(profile.applicationAnswers||{}).filter(([p])=>exact(p)===exact(q.question));
  if(matches.length!==1){
   const label=exact(q.question).replace(/[*\u2731\u2733]\s*$/,'').trim();
   const field=({'first name':'firstName','last name':'lastName','full name':'fullName','email':'email','email address':'email','phone':'phone','phone number':'phone','city':'city','state':'state','country':'country','postal code':'postalCode','zip code':'postalCode','linkedin':'linkedin','linkedin url':'linkedin','github':'github','github url':'github','portfolio':'portfolio'})[label];
-  if(!field||!String(profile[field]||'').trim())return false;
+  if(!field||!String(profile[field]||'').trim()){
+   const factual=answerForQuestion(q.question,q.type==='dropdown'?'combobox':q.type,profile,config);
+   return !!factual&&(['text','textarea','number'].includes(q.type)?q.type!=='number'||/^-?\d+(?:\.\d+)?$/.test(String(factual)):q.options.some(o=>exact(o)===exact(factual)));
+  }
   return ['text','textarea','number'].includes(q.type)||q.options.some(o=>exact(o)===exact(profile[field]));
  }
  const values=[].concat(matches[0][1]);
@@ -135,8 +138,8 @@ export async function inspectMissingQuestions(context,job,profile){
  const host=url.hostname.toLowerCase();
  if(!['jobs.lever.co','jobs.ashbyhq.com','boards.greenhouse.io','job-boards.greenhouse.io'].includes(host))return null;
  if(host==='jobs.lever.co'||host==='jobs.ashbyhq.com'){
-  if(!/^\/[^/]+\/[a-f0-9-]{36}\/?(?:apply\/?)?$/i.test(url.pathname))return null;
-  url.pathname=url.pathname.replace(/\/apply\/?$/,'').replace(/\/$/,'')+'/apply';
+  if(!/^\/[^/]+\/[a-f0-9-]{36}\/?(?:(?:apply|application)\/?)?$/i.test(url.pathname))return null;
+  url.pathname=url.pathname.replace(/\/(?:apply|application)\/?$/,'').replace(/\/$/,'')+(host==='jobs.ashbyhq.com'?'/application':'/apply');
  }else if(!/^\/[^/]+\/jobs\/\d+\/?$/.test(url.pathname))return null;
  url.protocol='https:';url.search='';url.hash='';
  let page;
@@ -210,7 +213,7 @@ export async function runReadiness({root,config,profile,ask=defaultAsk,logger=co
    onStage('inspecting-missing-questions','Posting '+(i+1)+' of '+q.jobs.length+' ('+job.source+')');
    inspection=await inspect(job);
    if(inspection&&Array.isArray(inspection.questions)&&!inspection.inspectionError){
-    questions=inspection.questions;
+    if(inspection.questions.length||!questions.length)questions=inspection.questions;
    }
    job.questions=questions;
   }
@@ -221,7 +224,7 @@ export async function runReadiness({root,config,profile,ask=defaultAsk,logger=co
   const answers={};
   if(!legal&&fieldBlocker&&!inspection?.ineligible){
    for(const question of eligible){
-    if(knownAnswer(records,job,question,profile)){report.questionsReused++;continue;}
+    if(knownAnswer(records,job,question,profile,config)){report.questionsReused++;continue;}
     onStage('waiting-for-screening-answer','Posting '+(i+1)+' of '+q.jobs.length+' ('+job.source+')');
     report.questionsAsked++;
     const result=await collectOne(root,job,question,ask,logger,records);

@@ -34,16 +34,17 @@ console.log(`\nJob Application Automator v${BUNDLE_VERSION}`);
 console.log(`Program directory: ${root}`);
 console.log(`Configuration file: ${configPath}`);
 const config=loadJson(configPath);
-const pilot=flags.has('--pilot');
+const expandedPilot=flags.has('--monitored');
+const pilot=flags.has('--pilot')||expandedPilot;
 if(pilot){
  const cap=(value,limit)=>Math.min(limit,Math.max(1,Number(value)||limit));
- config.maxJobsPerRun=cap(config.maxJobsPerRun,5);
- config.maxPostingsInspectedPerRun=cap(config.maxPostingsInspectedPerRun,30);
- config.maxDiscoverySearchesPerRun=cap(config.maxDiscoverySearchesPerRun,12);
+ config.maxJobsPerRun=cap(config.maxJobsPerRun,expandedPilot?10:5);
+ config.maxPostingsInspectedPerRun=cap(config.maxPostingsInspectedPerRun,expandedPilot?50:30);
+ config.maxDiscoverySearchesPerRun=cap(config.maxDiscoverySearchesPerRun,expandedPilot?25:12);
  config.maxJobsPerSource=cap(config.maxJobsPerSource,4);
  const priority=['ashby','greenhouse','lever','smartrecruiters','workday','icims','jobright','wellfound','ycombinator','linkedin','remotive','jobicy'];
  const sources=config.sources||[];config.sources=[...priority.filter(x=>sources.includes(x)),...sources.filter(x=>!priority.includes(x))];
- console.log('MONITORED PILOT: at most 5 workflows, 30 postings, 12 searches; normal readiness and duplicate safeguards remain active.');
+ console.log(`MONITORED PILOT: at most ${config.maxJobsPerRun} workflows, ${config.maxPostingsInspectedPerRun} postings, ${config.maxDiscoverySearchesPerRun} searches; normal readiness and duplicate safeguards remain active.`);
 }
 if (config._bundleVersion !== BUNDLE_VERSION) {
   console.error(`WRONG CONFIGURATION: Expected v${BUNDLE_VERSION}, found ${config._bundleVersion || 'an older version'}.`);
@@ -164,7 +165,7 @@ const ledgerFile=ledgerPath(root);
 ensureLog(logPath);
 let processed=0, discovered=0, searches=0, feedsLoaded=0, feedLinks=0, browserLinks=0, simplifyClicks=0, simplifyStartClicks=0, simplifyUsed=0, coverLettersGenerated=0, timeouts=0;
 const skippedReasons={};
-const counts={confirmed:0,pendingReceipt:0,unverified:0,failed:0,blocked:0,readyNoSubmit:0,ready:0,needsReview:0,timedOut:0,errors:0,alreadyApplied:0,invalidJob:0,loginRequired:0,other:0};
+const counts={confirmed:0,browserSuccessObserved:0,pendingReceipt:0,unverified:0,failed:0,blocked:0,readyNoSubmit:0,ready:0,needsReview:0,timedOut:0,errors:0,alreadyApplied:0,invalidJob:0,loginRequired:0,other:0};
 const recordSkip=r=>{skippedReasons[r]=(skippedReasons[r]||0)+1;};
 const budget=createRunBudget(config.maxJobsPerRun,config.maxPostingsInspectedPerRun);
 const maxJobs=budget.applicationLimit;
@@ -175,6 +176,10 @@ const maxSearches=discoveryPlan.searchBudget;
 console.log(`Discovery plan: ${discoveryPlan.browserTasks.length} planned browser searches across ${discoveryPlan.sourceCount} configured sources; stop after ${maxJobs} application workflows or ${budget.inspectionLimit} postings inspected.`);
 const maxSourceJobs=Math.max(1,Number(config.maxJobsPerSource)||12);
 const sourceCounts=new Map();
+const assistanceQueue=[];
+const maxSourceInspections=Math.max(maxSourceJobs,Math.min(budget.inspectionLimit,Number(config.maxPostingsInspectedPerSource)||maxSourceJobs*3));
+const perSearchCandidates=expandedPilot?Math.min(4,maxSourceInspections):maxSourceInspections;
+const sourceFull=source=>(applicationAttemptsBySource[source]||0)>=maxSourceJobs||(sourceCounts.get(source)||0)>=maxSourceInspections;
 const browserSearchesBySource={};
 const applicationAttemptsBySource={};
 const candidatesBySource={};
@@ -235,6 +240,7 @@ async function attempt(job){
     result={timestamp:new Date().toISOString(),url,source:job.source||'',status:'error',blocker:String(error?.message||error),title:job.anchorText||'',company:'',fit_score:0};
   }
   appendLog(logPath,result);
+  if((['needs-review','authentication-required','blocked','submit-clicked-unverified'].includes(result.status)||/profile editor/i.test(result.blocker||'')))assistanceQueue.push({url:result.url,source:result.source,company:result.company,title:result.title,status:result.status,blocker:result.blocker,artifact:result.artifact_path,action:result.status==='submit-clicked-unverified'?'Read-only confirmation check; never resubmit':result.status==='blocked'||result.status==='authentication-required'?'Operator must resolve authentication/human verification':'Inspect captured form; only fill explicit facts, leave agreements and final submit to normal validation'});
   if(result.cover_letter_used==='generated')coverLettersGenerated++;
   simplifyClicks += Number(result.simplifyClicks || 0);
   simplifyStartClicks += Number(result.simplifyStartClicks || 0);
@@ -249,6 +255,7 @@ async function attempt(job){
   processed=budget.inspected;
   runStatus('searching','',{jobsProcessed:processed,applicationAttempts:budget.applicationAttempts,searches});
   if(started) applicationAttemptsBySource[job.source||'unknown']=(applicationAttemptsBySource[job.source||'unknown']||0)+1;
+  if(result.browserSuccessObserved)counts.browserSuccessObserved++;
   switch(result.status){
     case 'submitted-confirmed':counts.confirmed++;break;
     case 'submitted-pending-receipt':counts.pendingReceipt++;break;
@@ -304,8 +311,8 @@ try {
       console.log(`  ${found.length} filtered listings in feed`);
       let sourceCount=0;
       for(const job of found){
-        if(budget.exhausted || sourceCount>=maxSourceJobs) break;
-        if(await attempt(job))sourceCount++;
+        if(budget.exhausted || sourceFull(jobBatch.source) || (pilot&&sourceCount>=3)) break;
+        if(await attempt(job)){sourceCount++;sourceCounts.set(jobBatch.source,sourceCount);}
       }
       sourceCounts.set(jobBatch.source,sourceCount);
     }catch(error){
@@ -318,7 +325,7 @@ try {
     const source=task.source,query=task.query;
     if(blockedSources.has(source)){recordSkip(`prelogin-${source}-needs-signin`);continue;}
     let sourceCount=sourceCounts.get(source)||0;
-    if(sourceCount>=maxSourceJobs)continue;
+    if(sourceFull(source))continue;
     searches++;
     runStatus('searching',source,{jobsProcessed:processed,applicationAttempts:budget.applicationAttempts,searches});
     browserSearchesBySource[source]=(browserSearchesBySource[source]||0)+1;
@@ -327,7 +334,7 @@ try {
     try {
       const pageForSearch=searchPage;
       const outcome=await runWithWatchdog({label:`search ${source}: ${query}`,timeoutMs:watchdogMs,
-        task:({signal,progress})=>discoverFromSource(pageForSearch,source,query,Math.min(30,maxSourceJobs-sourceCount),Math.max(1,Number(config.maxPagesPerSearch)||2),config,{signal,progress}),
+        task:({signal,progress})=>discoverFromSource(pageForSearch,source,query,Math.min(30,perSearchCandidates,maxSourceInspections-sourceCount),Math.max(1,Number(config.maxPagesPerSearch)||2),config,{signal,progress}),
         onTimeout:()=>pageForSearch.close({runBeforeUnload:false})});
       if(outcome.timedOut){
         timeouts++;recordSkip(`search-${source}-timeout`);
@@ -347,9 +354,9 @@ try {
     candidatesBySource[source]=(candidatesBySource[source]||0)+found.length;
     console.log(`  ${found.length} candidate link(s) found.`);
     for(const job of found){
-      if(budget.exhausted||sourceCount>=maxSourceJobs)break;
+      if(budget.exhausted||sourceFull(source))break;
       const attempted=await attempt(job);
-      if(attempted)sourceCount++;
+      if(attempted){sourceCount++;sourceCounts.set(source,sourceCount);}
     }
     sourceCounts.set(source,sourceCount);
   }
@@ -371,8 +378,9 @@ try {
   }
   fs.mkdirSync(outboxDir,{recursive:true});
   fs.writeFileSync(path.join(outboxDir,'gmail-verification-summary.json'),JSON.stringify(gmailSummary,null,2));
-  const summary={watchdogTimeoutMs:watchdogMs,watchdogTimeoutCount:timeouts,createdAt:new Date().toISOString(),kind:dryRun?'dry-run':pilot?'live-pilot':'live-attempt',jobsProcessed:processed,applicationAttempts:budget.applicationAttempts,postingsInspectionLimit:budget.inspectionLimit,candidatesOpened:discovered,searches,searchBudget:maxSearches,plannedBrowserSearches:discoveryPlan.browserTasks.length,feedsLoaded,feedLinks,browserLinks,simplifyClicks,simplifyStartClicks,simplifyUsed,coverLettersGenerated,loginStage:{enabled:loginStage.enabled!==false,manualAcknowledgment:loginStage.enabled!==false,sitesOpened:loginStage.report?.siteCount||0,blockedSources:[...blockedSources],autoEnabledSources:loginStage.report?.autoEnabled||[],reportFile:loginStage.report?path.join(root,'data','prelogin-status.json'):null},discoverySources:discoveryPlan.sourceCount,browserSearchesBySource,applicationAttemptsBySource,candidatesBySource,...counts,skippedReasons,
-    statusDefinitions:{confirmed:'Browser evidence only; NOT included in successful email-confirmed count',pendingReceipt:'Browser success observed; email receipt pending',unverified:'Submit was clicked; status uncertain—do not retry automatically',emailConfirmed:'Unique job and employer matched to an affirmative Gmail acknowledgement'},
+  fs.writeFileSync(path.join(outboxDir,'desktop-assistance-queue.json'),JSON.stringify({createdAt:new Date().toISOString(),pid:process.pid,items:assistanceQueue},null,2));
+  const summary={watchdogTimeoutMs:watchdogMs,watchdogTimeoutCount:timeouts,createdAt:new Date().toISOString(),kind:dryRun?'dry-run':expandedPilot?'live-monitored':pilot?'live-pilot':'live-attempt',jobsProcessed:processed,applicationAttempts:budget.applicationAttempts,postingsInspectionLimit:budget.inspectionLimit,candidatesOpened:discovered,searches,searchBudget:maxSearches,plannedBrowserSearches:discoveryPlan.browserTasks.length,feedsLoaded,feedLinks,browserLinks,simplifyClicks,simplifyStartClicks,simplifyUsed,coverLettersGenerated,loginStage:{enabled:loginStage.enabled!==false,manualAcknowledgment:loginStage.enabled!==false,sitesOpened:loginStage.report?.siteCount||0,blockedSources:[...blockedSources],autoEnabledSources:loginStage.report?.autoEnabled||[],reportFile:loginStage.report?path.join(root,'data','prelogin-status.json'):null},discoverySources:discoveryPlan.sourceCount,browserSearchesBySource,applicationAttemptsBySource,postingsInspectedBySource:Object.fromEntries(sourceCounts),candidatesBySource,...counts,skippedReasons,
+    statusDefinitions:{confirmed:'Browser evidence only; NOT included in successful email-confirmed count',browserSuccessObserved:'New positive employer-page text with saved evidence; not an independent email receipt',pendingReceipt:'Browser message or success URL; independent receipt pending',unverified:'Submit was clicked; status uncertain—do not retry automatically',emailConfirmed:'Unique job and employer matched to an affirmative Gmail acknowledgement'},
     gmailVerification:gmailSummary,
     actualEmployerEmailConfirmations:gmailSummary.totalEmailConfirmed??null,
     actualEmployerEmailConfirmationsExplanation:'Only unique positive Gmail-confirmed job receipts count as successful submissions; missing receipts remain unconfirmed.',
@@ -385,6 +393,6 @@ try {
     fs.writeFileSync(path.join(outboxDir,'last-run-summary.json'),JSON.stringify(summary,null,2));
     finishStatus('summary-saved','',{jobsProcessed:processed,applicationAttempts:budget.applicationAttempts,searches});
   }
-  console.log(`\n============= RUN RESULTS =============\nPostings inspected: ${processed}/${budget.inspectionLimit}\nApplication workflows started: ${budget.applicationAttempts}/${maxJobs}\nNew email-confirmed receipts (including older jobs): ${gmailSummary.newlyEmailConfirmed??'Not checked'}\nCumulative email-confirmed receipts: ${gmailSummary.totalEmailConfirmed??'Not checked'}\nGmail verification: ${gmailSummary.status}\nBrowser-verified (not employer email): ${counts.confirmed}\nSubmitted, awaiting second proof: ${counts.pendingReceipt}\nSubmit attempted, outcome unknown: ${counts.unverified}\nReview/blockers: ${counts.needsReview+counts.blocked+counts.loginRequired}\nTimed-out items: ${timeouts} (skipped)\nOther outcomes: ${counts.other+counts.failed+counts.errors+counts.invalidJob+counts.alreadyApplied}\nFeeds loaded: ${feedsLoaded}; feed candidates: ${feedLinks}\nBrowser searches: ${searches}; browser candidates: ${browserLinks}\nAccount sites enabled: ${(loginStage.report?.autoEnabled||[]).join(', ')||'(prelogin disabled)'}\nSites paused for sign-in/security challenge: ${[...blockedSources].join(', ')||'none'}\nJob-specific cover letters generated: ${coverLettersGenerated}\nSimplify Start Application clicks: ${simplifyStartClicks}; autofill clicks: ${simplifyClicks}; jobs using Simplify: ${simplifyUsed} (not verified submissions)\nLog: ${logPath}\nProof: ${path.join(outboxDir,'verification')}\n=======================================`);
+  console.log(`\n============= RUN RESULTS =============\nPostings inspected: ${processed}/${budget.inspectionLimit}\nApplication workflows started: ${budget.applicationAttempts}/${maxJobs}\nNew email-confirmed receipts (including older jobs): ${gmailSummary.newlyEmailConfirmed??'Not checked'}\nCumulative email-confirmed receipts: ${gmailSummary.totalEmailConfirmed??'Not checked'}\nGmail verification: ${gmailSummary.status}\nEmployer-page success with saved evidence: ${counts.browserSuccessObserved}\nIndependently browser-verified (not employer email): ${counts.confirmed}\nSubmitted, awaiting second proof: ${counts.pendingReceipt}\nSubmit attempted, outcome unknown: ${counts.unverified}\nReview/blockers: ${counts.needsReview+counts.blocked+counts.loginRequired}\nTimed-out items: ${timeouts} (skipped)\nOther outcomes: ${counts.other+counts.failed+counts.errors+counts.invalidJob+counts.alreadyApplied}\nFeeds loaded: ${feedsLoaded}; feed candidates: ${feedLinks}\nBrowser searches: ${searches}; browser candidates: ${browserLinks}\nAccount sites enabled: ${(loginStage.report?.autoEnabled||[]).join(', ')||'(prelogin disabled)'}\nSites paused for sign-in/security challenge: ${[...blockedSources].join(', ')||'none'}\nJob-specific cover letters generated: ${coverLettersGenerated}\nSimplify Start Application clicks: ${simplifyStartClicks}; autofill clicks: ${simplifyClicks}; jobs using Simplify: ${simplifyUsed} (not verified submissions)\nLog: ${logPath}\nProof: ${path.join(outboxDir,'verification')}\n=======================================`);
   if(!processed) console.warn('No applications were opened. Check sign-in, search source results, strict filters, or put direct links in config.jobUrls.');
 }

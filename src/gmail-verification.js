@@ -49,8 +49,8 @@ export function awaitingReceiptJobs(rows){
   }
   return [...grouped.values()].filter(x=>!x.confirmed&&x.company&&x.submissions.length).map(x=>({...x,firstAttempt:Math.min(...x.submissions),lastAttempt:Math.max(...x.submissions)}));
 }
-export function matchGmailReceipts(jobs,messages,{now=Date.now()}={}){
-  const accepted=[],ambiguous=[],rejected=[],reserved=new Set();
+export function matchGmailReceipts(jobs,messages,{now=Date.now(),usedMessageIds=[]}={}){
+  const accepted=[],ambiguous=[],rejected=[],reserved=new Set(usedMessageIds);
   // A receipt gets assigned at most once; tie-break by exact title if a company has several applications.
   for(const m of [...messages].sort((a,b)=>Date.parse(a.receivedAt)-Date.parse(b.receivedAt))){
     if(!m?.id || reserved.has(m.id))continue;
@@ -61,7 +61,7 @@ export function matchGmailReceipts(jobs,messages,{now=Date.now()}={}){
     const from=m.from||'';
     if(!/@[a-z0-9.-]+\.[a-z]{2,}/i.test(from))continue;
     const potentials=jobs.filter(job=>!accepted.some(x=>x.url===job.url) &&
-      timestamp>=job.firstAttempt-5*60000 && timestamp<=job.lastAttempt+7*86400000 && possibleCompany(m,job.company));
+      timestamp>=job.firstAttempt-5*60000 && timestamp<=job.lastAttempt+30*86400000 && possibleCompany(m,job.company));
     if(!potentials.length){rejected.push({id:m.id,reason:'No matching, recent job/company'});continue;}
     // A company-only acknowledgement can refer to a different role or a prior
     // manual application. Require the actual logged role, even if just one
@@ -106,7 +106,8 @@ export async function verifyGmailReceipts({root,quiet=false,maxMessages=200,sign
       accountsChecked++;
     }catch(err){output.errors.push(`${account.email}: ${String(err.message||err).slice(0,180)}`);}
   }
-  const matches=matchGmailReceipts(jobs,messages);
+  const usedMessageIds=readLog(logPath).filter(r=>r.status===SUCCESS).map(r=>/^Gmail message ([^;]+);/.exec(r.verification_evidence||'')?.[1]).filter(Boolean);
+  const matches=matchGmailReceipts(jobs,messages,{usedMessageIds});
   output.ambiguous=matches.ambiguous.length;
   output.rejected=matches.rejected.length;
   for(const match of matches.accepted){

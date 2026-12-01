@@ -3,6 +3,7 @@
 // verification: only a second checked view or external receipt grants "confirmed".
 export const CONFIRMATION_TEXT = [
   /(?:your\s+)?application (?:has been |was )?submitted(?: successfully)?/i,
+  /(?:your\s+)?application (?:has been |was |is )?successfully submitted\b/i,
   /successfully submitted (?:your |the )?application/i,
   /thank you for applying/i, /thanks for applying/i,
   /we(?:'|’)ve received your application/i,
