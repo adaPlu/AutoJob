@@ -11,7 +11,7 @@ import { ledgerPath, readLedger, updateLedger } from './submission-ledger.js';
 import { runWithWatchdog, watchdogTimeoutMs, settleWithin } from './watchdog.js';
 import { loadJson, resolveFromRoot } from './profile.js';
 import { inspectConfiguration, requirePreflight } from './preflight.js';
-import { runPreLogin } from './prelogin.js';
+import { runPreLogin,isOperatorCancellation } from './prelogin.js';
 import { verifyGmailReceipts } from './gmail-verification.js';
 import { createRunBudget } from './run-budget.js';
 import { runReadiness,buildReadinessQueue,probeGmail,writeReadinessReport,inspectMissingQuestions } from './readiness.js';
@@ -131,9 +131,10 @@ catch(error){console.error('Cannot connect to Chrome. Run START_CHROME.bat first
 let loginStage;
 try {
   runStatus('opening-login-sites');
-  loginStage=await runPreLogin({context,config:!dryRun?{...config,preLogin:{...config.preLogin,enabled:true,requireAllAccountSessions:true,requireOperatorReadiness:true}}:config,root,onAwaitReady:()=>runStatus('waiting-for-ready','Complete sign-ins in Chrome and type READY in the AutoJob window.')});
+  loginStage=await runPreLogin({context,config:!dryRun?{...config,preLogin:{...config.preLogin,enabled:true,requireAllAccountSessions:true,requireOperatorReadiness:true}}:config,root,onAwaitReady:(stage='waiting-for-ready',detail='Complete sign-ins in Chrome and type READY in the AutoJob window.')=>runStatus(stage,detail)});
   if(!loginStage.proceed){finishStatus('login-canceled-or-blocked','Login stage did not authorize discovery.');await browser.close().catch(()=>{});process.exit(2);}
 } catch(error) {
+  if(isOperatorCancellation(error)){finishStatus('login-canceled-or-blocked','Operator canceled login stage. No searches or submissions started.');await browser.close().catch(()=>{});process.exit(2);}
   console.error(`PRE-LOGIN FAILED: ${error.message||error}`);
   reportFailure(error,2);finishStatus('startup-failed',runFailure.error.message,runFailure);
   await browser.close().catch(()=>{});
@@ -144,20 +145,21 @@ if(onlyPreLogin){
   await browser.close().catch(()=>{});
   process.exit(0);
 }
+const blockedSources=new Set(loginStage.blockedSources||[]);
 let heldUrls=new Set();
 if(!dryRun){
  try{
   runStatus('waiting-for-readiness','Complete Gmail, screening and extension review; explicit START required.');
-  const readiness=await runReadiness({root,config,profile,inspect:job=>inspectMissingQuestions(context,job,profile),onStage:(stage,detail)=>runStatus(stage,detail)});
+  const readiness=await runReadiness({root,config:{...config,sources:(config.sources||[]).filter(s=>!blockedSources.has(s))},profile,inspect:job=>inspectMissingQuestions(context,job,profile),onStage:(stage,detail)=>runStatus(stage,detail)});
   if(!readiness.proceed){finishStatus('readiness-canceled','No search or submission started.');await loginStage.releaseLoginTabs?.();await loginStage.searchPage?.close().catch(()=>{});await browser.close().catch(()=>{});process.exit(2);}
   heldUrls=new Set(readiness.heldUrls.map(url=>normalizeUrl(url,url)||url));
   profile=loadJson(profilePath);
   requirePreflight(inspectConfiguration(config,profile,resumePath,{dryRun}));
  }catch(error){
+  if(isOperatorCancellation(error)){finishStatus('readiness-canceled','Operator canceled readiness. No searches or submissions started.');await loginStage.releaseLoginTabs?.();await loginStage.searchPage?.close().catch(()=>{});await browser.close().catch(()=>{});process.exit(2);}
   console.error('READINESS FAILED: '+String(error.message||error));reportFailure(error,2);finishStatus('readiness-failed',runFailure.error.message,runFailure);await browser.close().catch(()=>{});process.exit(2);
  }
 }
-const blockedSources=new Set(loginStage.blockedSources||[]);
 const runConfig=dryRun?{...config,autoSubmit:false}:config;
 const logPath=path.join(root,'data','application-log.csv');
 const outboxDir=path.join(root,'outbox');
@@ -208,7 +210,8 @@ async function attempt(job){
   const url=normalizeUrl(job.url,job.url);
   if(!url || seen.has(url) || budget.exhausted) return false;
   if(heldUrls.has(url)){recordSkip('operator-readiness-hold');return false;}
-  if(blockedSources.has(job.source)){recordSkip(`prelogin-${job.source}-needs-signin`);return false;}
+  const urlSource=sourceFor(url),directSource='direct:'+new URL(url).hostname;
+  if(blockedSources.has(job.source)||blockedSources.has(urlSource)||blockedSources.has(directSource)){recordSkip(`prelogin-${job.source}-needs-signin`);return false;}
   seen.add(url);
   const previous=shouldSkipJob(url,history,ledger,maxAttempts);
   if(previous){recordSkip(previous);return false;}
@@ -299,6 +302,7 @@ try {
   // Search engines/site-specific pages remain useful fallback sources.
   for(const jobBatch of discoveryPlan.feeds){
     if(budget.exhausted)break;
+    if(blockedSources.has(jobBatch.source)){recordSkip(`prelogin-${jobBatch.source}-needs-signin`);continue;}
     try{
       console.log(`\nFetching ${jobBatch.source} remote listings (public API)...`);
       const outcome=await runWithWatchdog({label:`feed ${jobBatch.source}`,timeoutMs:watchdogMs,

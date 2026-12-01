@@ -401,3 +401,7 @@ Run `START_ALL.bat --pilot` for at most 5 application workflows, 30 inspected po
 ### Expanded monitored test
 
 Run `START_ALL.bat --monitored` for at most 50 posting inspections, 25 searches, and 10 application workflows (lower private limits still apply). All manual readiness, eligibility, duplicate and final submission validation remain enabled. `outbox/desktop-assistance-queue.json` lists unresolved items for operator/remote desktop review; it is not an automatic desktop click executor. Employer-page evidence is separate from independent/email verification. Jobicy registration gates require manual account readiness.
+
+### Recover a blocked account readiness check
+
+`RECHECK` retries unresolved account sessions and recreates unavailable AutoJob-owned tabs; live login/MFA/CAPTCHA tabs are preserved. `PAUSE BLOCKED` explicitly excludes the currently listed blocked sources for this run only (including from screening readiness). Other unresolved sessions still require confirmation and the normal final `START` authorization. No credentials, challenges or screening answers are bypassed. `CANCEL` or Ctrl+C cancels readiness.
