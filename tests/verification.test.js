@@ -27,3 +27,5 @@ test('recognizes specific receipt phrases and genuine failed submits',()=>{
   assert.match(matchEvidence('Unable to submit your application',FAILURE_TEXT),/Unable to submit/i);
   assert.equal(matchEvidence('Please complete the required fields',FAILURE_TEXT),'');
 });
+
+test("Ashby observed successful submission wording",()=>{assert.equal(matchEvidence("Your application was successfully submitted. We will contact you if there are next steps.",CONFIRMATION_TEXT),"Your application was successfully submitted");});

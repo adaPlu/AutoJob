@@ -143,9 +143,11 @@ export async function runPreLogin({context,config={},root,ask=defaultPrompt,logg
   let status=[];
   for(;;){
   status=[];
-  for(const item of opened){
-    if(item.page && !item.page.isClosed()) await handleSiteAcknowledgements(item.page,config);
-    const evidence=await getPageSessionEvidence(item.page);
+  const evidenceRows=[];
+  let checkCursor=0;
+  await Promise.all(Array.from({length:concurrency},async()=>{for(;;){const i=checkCursor++;if(i>=opened.length)return;const item=opened[i];if(item.page&&!item.page.isClosed())await handleSiteAcknowledgements(item.page,config);evidenceRows[i]=await getPageSessionEvidence(item.page);}}));
+  for(const [i,item] of opened.entries()){
+    const evidence=evidenceRows[i];
     let state=evidence.state;
     // A navigation timeout can recover while the user signs in. A live,
     // readable page is not unavailable just because its initial goto failed.

@@ -56,7 +56,7 @@ export async function authorizedToken(client,account,{signal}={}){
 export async function gmailMessages(accessToken,{after,maxMessages=300,signal}={}){
   const date=(after instanceof Date?after:new Date(after||Date.now()-30*86400000));
   const dateText=[date.getUTCFullYear(),String(date.getUTCMonth()+1).padStart(2,'0'),String(date.getUTCDate()).padStart(2,'0')].join('/');
-  const q=`after:${dateText} -in:spam -in:trash {subject:"thank you for applying" subject:"thank you for your application" subject:"thanks for applying" subject:"thanks for your application" subject:"application received" subject:"application confirmation" subject:"application submitted" "we have received your application" "we received your application" "successfully received your resume"}`;
+  const q=`after:${dateText} -in:spam -in:trash {subject:"thank you for applying" subject:"thank you for your application" subject:"thanks for applying" subject:"thanks for your application" subject:"application received" subject:"application confirmation" subject:"application submitted" "application was successfully submitted" "application has been successfully submitted" "we have received your application" "we received your application" "successfully received your resume"}`;
   const result=[];let pageToken='';
   while(result.length<maxMessages){
     if(signal?.aborted)throw signal.reason||new Error('Gmail query aborted');

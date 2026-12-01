@@ -172,30 +172,30 @@ async function selectSemantic(el, target) {
 // Search in the owning frame and only choose an exact, visible option.
 async function chooseCustomCombobox(el, value, root) {
   if(!norm(value) || !await el.isVisible().catch(()=>false)) return false;
+  const doc=root.locator('xpath=ancestor::html');
+  const popups=doc.locator('[role="listbox"],[role="menu"]').filter({visible:true});
+  // When no ARIA relation exists, require a single popup newly opened by this field.
+  if(await popups.count().catch(()=>0))return false;
   try {
     await el.click({timeout:2500});
-    const documentRoot=root.locator('xpath=ancestor::html');
-    const candidates=[documentRoot.getByRole('option'),documentRoot.locator('[role="listbox"] [role="option"], [data-radix-popper-content-wrapper] [role="option"]')];
-    for(const options of candidates){
-      const count=Math.min(100,await options.count().catch(()=>0));
-      for(let i=0;i<count;i++){
-        const opt=options.nth(i);
-        if(!await opt.isVisible().catch(()=>false) || !await opt.isEnabled().catch(()=>true))continue;
-        const name=await opt.innerText().catch(()=>null);
-        const optionValue=await opt.getAttribute('data-value').catch(()=>null);
-        if(matchesOption(name,optionValue,value)){ await opt.click({timeout:2500});return true;}
-      }
+    for(let i=0;i<15;i++){
+      const ids=String(await el.getAttribute('aria-controls').catch(()=>null)||await el.getAttribute('aria-owns').catch(()=>null)||'').split(/\s+/).filter(Boolean);
+      const count=await popups.count().catch(()=>0);
+      if(count===1){
+        const popup=popups.first();
+        if(ids.length&&!(ids.length===1&&await popup.getAttribute('id').catch(()=>null)===ids[0]))return false;
+        const options=popup.locator('[role="option"],[role="menuitem"]');
+        const matches=[];
+        for(let j=0,n=Math.min(100,await options.count().catch(()=>0));j<n;j++){
+          const opt=options.nth(j);if(!await opt.isVisible().catch(()=>false)||!await opt.isEnabled().catch(()=>false))continue;
+          if(matchesOption(await opt.innerText().catch(()=>''),'',value))matches.push(opt);
+        }
+        if(matches.length===1){await matches[0].click({timeout:2200});return true;}
+        if(matches.length>1)return false;
+      }else if(count>1)return false;
+      await new Promise(r=>setTimeout(r,100));
     }
-    // Some ATS custom selectors are rendered as an ARIA menu.
-    const menuItems=documentRoot.getByRole('menuitem');
-    if(menuItems)for(let i=0,n=Math.min(80,await menuItems.count().catch(()=>0));i<n;i++){
-      const opt=menuItems.nth(i);
-      if(await opt.isVisible().catch(()=>false) && matchesOption(await opt.innerText().catch(()=>''),'',value)){
-        await opt.click({timeout:2500});return true;
-      }
-    }
-  } catch {}
-  try{await el.press('Escape',{timeout:750});}catch{}
+  }catch{}finally{await el.press('Escape',{timeout:750}).catch(()=>{});}
   return false;
 }
 

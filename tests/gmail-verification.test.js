@@ -80,3 +80,13 @@ test('local Gmail REST verification updates log/ledger once and preserves email-
   assert.ok(apiCalls>=2);
  } finally{globalThis.fetch=oldFetch;fs.rmSync(root,{recursive:true,force:true});}
 });
+
+test('receipt already used by another application is never reused across runs',()=>{
+ const jobs=awaitingReceiptJobs([row(urlA)]);
+ assert.equal(matchGmailReceipts(jobs,[email()],{now,usedMessageIds:['gmail-123']}).accepted.length,0);
+});
+test('delayed receipt stays eligible for 30 days but must identify role',()=>{
+ const jobs=awaitingReceiptJobs([row(urlA)]);
+ const delayed=email({receivedAt:'2026-11-10T17:02:00.000Z'});
+ assert.equal(matchGmailReceipts(jobs,[delayed],{now:Date.parse('2026-11-12T00:00:00Z')}).accepted.length,1);
+});
