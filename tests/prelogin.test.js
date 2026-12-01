@@ -196,3 +196,36 @@ test('a timed-out navigation that recovered is not blocked',async()=>{
   assert.equal(stage.proceed,true);assert.deepEqual(stage.report.blocked,[]);
  }finally{fs.rmSync(root,{recursive:true,force:true});}
 });
+
+
+test('RECHECK reopens closed Indeed tab without rechecking healthy site',async()=>{
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'job-login-reopen-'));
+ const states=[{url:'https://secure.indeed.com/auth',closed:false,signals:{}},{url:'https://www.linkedin.com/feed/',closed:false,signals:{signOutVisible:true}},{url:'https://www.indeed.com/',closed:false,signals:{signOutVisible:true}}];
+ let created=0,checks=[0,0,0];const context={newPage:async()=>{const i=created++,state=states[i];return {setDefaultTimeout(){},goto:async()=>{},url:()=>state.url,isClosed:()=>state.closed,evaluate:async()=>{checks[i]++;return state.signals;},close:async()=>{state.closed=true;}};}};
+ let calls=0;
+ try{
+ const stage=await runPreLogin({context,root,config:{sources:['indeed','linkedin'],preLogin:{requireOperatorReadiness:true,requireAllAccountSessions:true}},logger:{log(){},warn(){}},ask:async()=>{if(++calls===1){states[0].closed=true;return 'READY';}if(calls===2)return 'RECHECK';throw Error('Unexpected extra prompt');}});
+ assert.equal(created,3);assert.deepEqual(checks,[0,1,1]);assert.equal(stage.proceed,true);assert.deepEqual(stage.blockedSources,[]);
+ }finally{fs.rmSync(root,{recursive:true,force:true});}
+});
+test('PAUSE BLOCKED explicitly excludes unavailable and challenge sources but still requires unknown session approval',async()=>{
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'job-login-pause-'));
+ const entries=[{url:'about:blank',signals:{}},{url:'https://www.dice.com/login',signals:{challenge:true}},{url:'https://www.linkedin.com/feed/',signals:{}}];
+ const replies=['READY','PAUSE BLOCKED','SESSIONS READY'];
+ try{const stage=await runPreLogin({context:contextWithStates(entries),root,config:{sources:['indeed','dice','linkedin'],preLogin:{requireOperatorReadiness:true,requireAllAccountSessions:true,skipUnavailableSources:false}},logger:{log(){},warn(){}},ask:async()=>replies.shift()});
+ assert.equal(stage.proceed,true);assert.deepEqual(stage.blockedSources,['indeed','dice']);assert.deepEqual(stage.report.autoEnabled,['linkedin']);assert.deepEqual(stage.report.operatorConfirmed,['linkedin']);assert.equal(stage.report.sites[0].operatorPaused,true);assert.equal(stage.report.sites[1].operatorPaused,true);assert.equal(replies.length,0);
+ }finally{fs.rmSync(root,{recursive:true,force:true});}
+});
+test('Ctrl+C at recheck is normal cancellation, not crash',async()=>{
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'job-login-cancel-'));
+ const state={url:'https://secure.indeed.com/auth',signals:{passwordVisible:true}};let calls=0;
+ try{const stage=await runPreLogin({context:contextWithStates([state]),root,config:{sources:['indeed'],preLogin:{requireOperatorReadiness:true,requireAllAccountSessions:true}},logger:{log(){},warn(){}},ask:async()=>{if(++calls===1)return 'READY';throw Object.assign(new Error('Aborted with Ctrl+C'),{name:'AbortError'});}});
+ assert.equal(stage.proceed,false);assert.equal(state.closed,true);assert.deepEqual(stage.blockedSources,['indeed']);
+ }finally{fs.rmSync(root,{recursive:true,force:true});}
+});
+test('RECHECK never resets active login or challenge tab',async()=>{
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'job-login-keep-gate-'));
+ const state={url:'https://secure.indeed.com/auth',signals:{challenge:true}};const context=contextWithStates([state]);let created=0,original=context.newPage.bind(context),calls=0;context.newPage=async()=>{created++;return original();};
+ try{const stage=await runPreLogin({context,root,config:{sources:['indeed'],preLogin:{requireOperatorReadiness:true,requireAllAccountSessions:true}},logger:{log(){},warn(){}},ask:async()=>{if(++calls===1)return 'READY';if(calls===2)return 'RECHECK';return 'CANCEL';}});assert.equal(created,1);assert.equal(stage.proceed,false);assert.deepEqual(stage.blockedSources,['indeed']);
+ }finally{fs.rmSync(root,{recursive:true,force:true});}
+});
