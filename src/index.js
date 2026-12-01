@@ -132,7 +132,7 @@ let loginStage;
 try {
   runStatus('opening-login-sites');
   loginStage=await runPreLogin({context,config:!dryRun?{...config,preLogin:{...config.preLogin,enabled:true,requireAllAccountSessions:true,requireOperatorReadiness:true}}:config,root,onAwaitReady:(stage='waiting-for-ready',detail='Complete sign-ins in Chrome and type READY in the AutoJob window.')=>runStatus(stage,detail)});
-  if(!loginStage.proceed){finishStatus('login-canceled-or-blocked','Login stage did not authorize discovery.');await browser.close().catch(()=>{});process.exit(2);}
+  if(!loginStage.proceed){finishStatus('login-canceled-or-blocked','Login stage did not authorize discovery.',{jobsProcessed:0,applicationAttempts:0,searches:0});await browser.close().catch(()=>{});process.exit(2);}
 } catch(error) {
   if(isOperatorCancellation(error)){finishStatus('login-canceled-or-blocked','Operator canceled login stage. No searches or submissions started.');await browser.close().catch(()=>{});process.exit(2);}
   console.error(`PRE-LOGIN FAILED: ${error.message||error}`);
@@ -151,7 +151,7 @@ if(!dryRun){
  try{
   runStatus('waiting-for-readiness','Complete Gmail, screening and extension review; explicit START required.');
   const readiness=await runReadiness({root,config:{...config,sources:(config.sources||[]).filter(s=>!blockedSources.has(s))},profile,inspect:job=>inspectMissingQuestions(context,job,profile),onStage:(stage,detail)=>runStatus(stage,detail)});
-  if(!readiness.proceed){finishStatus('readiness-canceled','No search or submission started.');await loginStage.releaseLoginTabs?.();await loginStage.searchPage?.close().catch(()=>{});await browser.close().catch(()=>{});process.exit(2);}
+  if(!readiness.proceed){finishStatus('readiness-canceled','No search or submission started.',{jobsProcessed:0,applicationAttempts:0,searches:0});await loginStage.releaseLoginTabs?.();await loginStage.searchPage?.close().catch(()=>{});await browser.close().catch(()=>{});process.exit(2);}
   heldUrls=new Set(readiness.heldUrls.map(url=>normalizeUrl(url,url)||url));
   profile=loadJson(profilePath);
   requirePreflight(inspectConfiguration(config,profile,resumePath,{dryRun}));
@@ -383,7 +383,7 @@ try {
   fs.mkdirSync(outboxDir,{recursive:true});
   fs.writeFileSync(path.join(outboxDir,'gmail-verification-summary.json'),JSON.stringify(gmailSummary,null,2));
   fs.writeFileSync(path.join(outboxDir,'desktop-assistance-queue.json'),JSON.stringify({createdAt:new Date().toISOString(),pid:process.pid,items:assistanceQueue},null,2));
-  const summary={watchdogTimeoutMs:watchdogMs,watchdogTimeoutCount:timeouts,createdAt:new Date().toISOString(),kind:dryRun?'dry-run':expandedPilot?'live-monitored':pilot?'live-pilot':'live-attempt',jobsProcessed:processed,applicationAttempts:budget.applicationAttempts,postingsInspectionLimit:budget.inspectionLimit,candidatesOpened:discovered,searches,searchBudget:maxSearches,plannedBrowserSearches:discoveryPlan.browserTasks.length,feedsLoaded,feedLinks,browserLinks,simplifyClicks,simplifyStartClicks,simplifyUsed,coverLettersGenerated,loginStage:{enabled:loginStage.enabled!==false,manualAcknowledgment:loginStage.enabled!==false,sitesOpened:loginStage.report?.siteCount||0,blockedSources:[...blockedSources],autoEnabledSources:loginStage.report?.autoEnabled||[],reportFile:loginStage.report?path.join(root,'data','prelogin-status.json'):null},discoverySources:discoveryPlan.sourceCount,browserSearchesBySource,applicationAttemptsBySource,postingsInspectedBySource:Object.fromEntries(sourceCounts),candidatesBySource,...counts,skippedReasons,
+  const summary={pid:process.pid,startedAt,build,watchdogTimeoutMs:watchdogMs,watchdogTimeoutCount:timeouts,createdAt:new Date().toISOString(),kind:dryRun?'dry-run':expandedPilot?'live-monitored':pilot?'live-pilot':'live-attempt',jobsProcessed:processed,applicationAttempts:budget.applicationAttempts,postingsInspectionLimit:budget.inspectionLimit,candidatesOpened:discovered,searches,searchBudget:maxSearches,plannedBrowserSearches:discoveryPlan.browserTasks.length,feedsLoaded,feedLinks,browserLinks,simplifyClicks,simplifyStartClicks,simplifyUsed,coverLettersGenerated,loginStage:{enabled:loginStage.enabled!==false,manualAcknowledgment:loginStage.enabled!==false,sitesOpened:loginStage.report?.siteCount||0,blockedSources:[...blockedSources],autoEnabledSources:loginStage.report?.autoEnabled||[],reportFile:loginStage.report?path.join(root,'data','prelogin-status.json'):null},discoverySources:discoveryPlan.sourceCount,browserSearchesBySource,applicationAttemptsBySource,postingsInspectedBySource:Object.fromEntries(sourceCounts),candidatesBySource,...counts,skippedReasons,
     statusDefinitions:{confirmed:'Browser evidence only; NOT included in successful email-confirmed count',browserSuccessObserved:'New positive employer-page text with saved evidence; not an independent email receipt',pendingReceipt:'Browser message or success URL; independent receipt pending',unverified:'Submit was clicked; status uncertain—do not retry automatically',emailConfirmed:'Unique job and employer matched to an affirmative Gmail acknowledgement'},
     gmailVerification:gmailSummary,
     actualEmployerEmailConfirmations:gmailSummary.totalEmailConfirmed??null,
