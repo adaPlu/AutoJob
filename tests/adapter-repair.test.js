@@ -30,9 +30,9 @@ browserTest('Ashby submit spinner is not a validation failure; delayed confirmat
 
 browserTest('iCIMS reads the same requisition frame and its Apply link',async ctx=>{
  const p=await ctx.newPage();const url='https://careers-fixture.icims.com/jobs/2117/software-engineer/job';
- await ctx.route('**/*',r=>r.fulfill({contentType:'text/html',body:r.request().url().includes('in_iframe')?'<h1>Software Engineer</h1><p>Remote US</p><a href="#apply" onclick="event.preventDefault();window.clicked=true">Apply</a>':'<h1>Home | Careers</h1><iframe src="'+url+'?in_iframe=1"></iframe>'}));
+ await ctx.route('**/*',r=>r.fulfill({contentType:'text/html',body:r.request().url().includes('in_iframe')?'<h1>Software Engineer</h1><p>Remote US</p><a href="#apply" onclick="event.preventDefault();window.clicked=true">Apply</a>':'<h1>Home | Careers</h1><a href="#contact" onclick="window.outerClicked=true">Apply</a><iframe src="'+url+'?in_iframe=1"></iframe>'}));
  await p.goto(url);const m=await getMeta(p,'',{},'icims');assert.equal(m.title,'Software Engineer');assert.notEqual(m.frame,p.mainFrame());
- assert.equal((await clickApplicationEntry(p,[/^apply$/i])).clicked,true);assert.equal(await m.frame.evaluate(()=>window.clicked),true);
+ assert.equal((await clickApplicationEntry(p,[/^apply$/i])).clicked,true);assert.equal(await m.frame.evaluate(()=>window.clicked),true);assert.equal(await p.evaluate(()=>!!window.outerClicked),false);
 });
 browserTest('YC Apply to role arrow is recognized without treating authentication as success',async ctx=>{
  const p=await ctx.newPage();await ctx.route('**/*',r=>r.fulfill({contentType:'text/html',body:r.request().url().includes('authenticate')?'<h1>Sign in</h1><form><input type="password"><button>Sign in</button></form>':'<h1>Software Engineer</h1><a href="https://account.ycombinator.com/authenticate">Apply to role &#8599;</a>'}));
@@ -60,4 +60,22 @@ browserTest('Ashby required pressed-button work authorization prevents final cli
  assert.equal((await ashbyYesNoQuestions(root,()=> 'No'))[0].filled,true);
  assert.equal((await getRequiredBlockers(root)).some(x=>x.includes(question)),false);
  assert.equal((await ashbyYesNoQuestions(root,()=> 'Yes'))[0].answered,true);assert.equal(await p.locator('[data-option=no]').getAttribute('aria-pressed'),'true');
+});
+
+
+browserTest('Jobright closes only observed informational tour and then finds Apply',async ctx=>{
+ const {handleSiteAcknowledgements}=await import('../src/acknowledgements.js');const p=await ctx.newPage();const url='https://jobright.ai/jobs/info/fixture';
+ await ctx.route(url,r=>r.fulfill({contentType:'text/html',body:`<title>Full-Stack Web Developer @ Minutehouse | Jobright.ai</title><meta property="og:site_name" content="Jobright AI"><h1>Full-Stack Web Developer</h1><div role="dialog" class="reactour__helper reactour__helper--is-open"><h2>Boost Your Resume Here!</h2><p>Customizing your resume just got easier. Access the tailoring tool directly on the right.</p><button id="index_tour-exit-button-id__NwFNY" onclick="this.parentElement.remove();document.querySelector('#apply-now-button-id').hidden=false">EXIT</button><button onclick="window.tried=true">TRY IT NOW</button></div><button hidden id="apply-now-button-id" onclick="window.applied=true">APPLY NOW</button>`}));
+ await p.goto(url);assert.equal((await handleSiteAcknowledgements(p,{})).noticesDismissed,1);assert.equal((await getMeta(p,'',{},'jobright')).company,'Minutehouse');assert.equal((await clickApplicationEntry(p,[])).clicked,true);assert.equal(await p.evaluate(()=>!!window.tried),false);assert.equal(await p.evaluate(()=>!!window.applied),true);
+});
+browserTest('Wellfound single question dialog recognized as profile based without submission',async ctx=>{
+ const {findApplicationScope}=await import('../src/forms.js');const p=await ctx.newPage();const url='https://wellfound.com/jobs/123-junior-software-engineer';
+ await ctx.route(url,r=>r.fulfill({contentType:'text/html',body:`<h1>Junior Software Engineer</h1><div role="dialog" class="ReactModal__Content ReactModal__Content--after-open"><h3>Fixture</h3><h4>Junior Software Engineer</h4><form><label>What interests you?<textarea name="customQuestionAnswers[1][answer]"></textarea></label><button type="submit">Send application</button></form></div>`}));
+ await p.goto(url);const scope=await findApplicationScope(p);assert.ok(scope?.profileBased);assert.equal(await scope.root.locator('textarea').count(),1);
+});
+browserTest('iCIMS corporate contact form never counts as job application; exact requisition iframe wins',async ctx=>{
+ const {findApplicationScope}=await import('../src/forms.js');const p=await ctx.newPage();const url='https://careers-fixture.icims.com/jobs/2117/software-engineer/job';
+ await ctx.route('**/*',r=>r.fulfill({contentType:'text/html',body:r.request().url().includes('in_iframe')?'<h1>Software Engineer</h1><a href="#apply">Apply</a>':'<form id="wf-form-Contact-Form"><input name="first_name"><input name="last_name"><input name="email"><textarea name="comment"></textarea><button>Submit</button></form><iframe src="'+url+'?in_iframe=1"></iframe>'}));
+ await p.goto(url);assert.equal(await findApplicationScope(p),null);
+ const f=p.frames().find(x=>x.url().includes('in_iframe'));await f.locator('body').evaluate(e=>e.innerHTML='<form id="application-form"><input name="first_name"><input name="last_name"><input name="email"><button>Submit Application</button></form>');const scope=await findApplicationScope(p);assert.equal(scope.frame,f);
 });

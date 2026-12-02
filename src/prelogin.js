@@ -95,6 +95,12 @@ export async function runPreLogin({context,config={},root,ask=defaultPrompt,logg
     plan.accounts.push({source:'remoteok',label:'Remote OK worker account',url:'https://remoteok.com/'});
     plan.publicSites=plan.publicSites.filter(s=>s!=='remoteok');
   }
+  // Jobicy public feed discovery does not mean the application account is
+  // usable. The observed Apply redirect requires a completed worker profile.
+  if(settings.requireOperatorReadiness&&(config.sources||[]).includes('jobicy')){
+    plan.accounts.push({source:'jobicy',label:'Jobicy worker account',url:'https://jobicy.com/jobs'});
+    plan.publicSites=plan.publicSites.filter(s=>s!=='jobicy');
+  }
   if(settings.enabled===false) return {enabled:false,blockedSources:[],report:null,proceed:true,plan};
   if(ask===defaultPrompt && !process.stdin.isTTY)throw new Error('PRELOGIN NEEDS INTERACTIVE TERMINAL: open START_ALL.bat in a visible console.');
   logger.log(`\n========== JOB-SITE LOGIN CHECK ==========`);
@@ -103,6 +109,7 @@ export async function runPreLogin({context,config={},root,ask=defaultPrompt,logg
   logger.log(`${plan.perEmployer.length} ATS sources have employer-specific accounts; no global login exists.`);
   if(plan.unclassified.length)logger.warn(`Unclassified sites: ${plan.unclassified.join(', ')}`);
   logger.log('Complete sign-in, SSO, one-time codes, CAPTCHA, and Simplify setup YOURSELF in Chrome.');
+  if(plan.accounts.some(x=>x.source==='jobicy'))logger.log('Jobicy: verify your worker profile is complete and employer application links are usable; do not mark it ready if Apply redirects to profile editing.');
   logger.log('Do NOT enter passwords into the terminal or share them with the program.');
   const opened=[];
   const concurrency=Math.min(4,Math.max(1,Number(settings.openConcurrency)||3));

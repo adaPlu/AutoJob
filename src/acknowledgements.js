@@ -77,6 +77,19 @@ async function searchBanners(frame, selectors, kind, settings) {
   return null;
 }
 
+// Jobright's observed Orion product tour blocks the job details UI. Only
+// dismiss its exact informational tour, never try the product or a legal gate.
+async function dismissJobrightTour(frame,settings){
+ if(!settings.dismissInformationalNotices||!/^https:\/\/(?:www\.)?jobright\.ai\//i.test(frame.url()))return null;
+ const host=frame.locator('[role="dialog"].reactour__helper.reactour__helper--is-open');
+ if(await host.count()!==1||!await host.isVisible().catch(()=>false))return null;
+ const text=clean(await host.innerText({timeout:1300}).catch(()=>''));
+ if(!/Boost Your Resume Here!/i.test(text)||!/Customizing your resume just got easier/i.test(text)||LEGAL_TEXT.test(text)||VERIFICATION_TEXT.test(text))return null;
+ const exit=host.locator('button[id^="index_tour-exit-button-id__"]').filter({hasText:/^\s*EXIT\s*$/i});
+ if(await exit.count()!==1||!await exit.isVisible().catch(()=>false)||!await exit.isEnabled().catch(()=>false))return null;
+ try{await exit.click({timeout:2300});return {kind:'notice',label:'Exit Jobright resume tour'};}catch{return null;}
+}
+
 // Handles cross-origin iframes via Playwright's public Frame API and open shadow DOM
 // via native locators. Closed extension shadow roots and OS dialogs are not accessible.
 export async function handleSiteAcknowledgements(page,config={}, {sleep=wait}={}) {
@@ -87,7 +100,8 @@ export async function handleSiteAcknowledgements(page,config={}, {sleep=wait}={}
     let clicked=null;
     for(const frame of page.frames()) {
       try{
-        clicked=await searchBanners(frame,COOKIE_HOSTS,'cookies',settings);
+        clicked=await dismissJobrightTour(frame,settings);
+        if(!clicked)clicked=await searchBanners(frame,COOKIE_HOSTS,'cookies',settings);
         if(!clicked)clicked=await searchBanners(frame,ACK_HOSTS,'notice',settings);
         if(clicked)break;
       }catch{/* a frame may navigate or detach during banner processing */}

@@ -409,3 +409,7 @@ Run `START_ALL.bat --monitored` for at most 50 posting inspections, 25 searches,
 ### Current-run reporting
 
 The one-click launcher forwards monitored-mode limits to preflight. Exit code 2 is reserved for verified operator cancellation; the launcher stops without generating a misleading current-run report. Per-stage `outbox/launcher-*-result.json` records distinguish completed, canceled and failed invocations. Reports match current summary by PID, start time and build; older summaries and last-error diagnostics are retained as history, not presented as new failures. Legacy summaries without run identity remain historical.
+
+### Job-board navigation safeguards
+
+Jobright: dismiss only the identified Orion resume-tip tour, then use the ordinary Apply control; extract the employer from a corroborated role/company title. Wellfound: recognize profile-based application modals but hold them for manual review until attached-profile resume proof is supported. Jobicy: verify the worker account during readiness; no automatic profile edits. iCIMS: use same-requisition posting frames instead of corporate contact forms. SmartRecruiters custom preliminary questions remain manual-review items.
