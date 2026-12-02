@@ -237,3 +237,10 @@ test('initial READY typo or empty entry does not silently cancel',async()=>{
  try{const stage=await runPreLogin({context:contextWithStates([{url:'https://www.linkedin.com/feed/',signals:{signOutVisible:true}}]),root,config:{sources:['linkedin']},ask:async()=>replies.shift(),logger:{log(){},warn(){}}});assert.equal(stage.proceed,true);assert.equal(replies.length,0);}
  finally{fs.rmSync(root,{recursive:true,force:true});}
 });
+
+
+test('Jobicy worker account is included in strict readiness and may be explicitly paused',async()=>{
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'jobicy-ready-'));const replies=['READY','PAUSE BLOCKED'];
+ try{const stage=await runPreLogin({context:contextWithStates([{url:'https://jobicy.com/login',signals:{passwordVisible:true}}]),root,config:{sources:['jobicy'],preLogin:{requireOperatorReadiness:true,requireAllAccountSessions:true}},ask:async()=>replies.shift(),logger:{log(){},warn(){}}});assert.equal(stage.proceed,true);assert.deepEqual(stage.blockedSources,['jobicy']);assert.equal(stage.plan.publicSites.includes('jobicy'),false);}
+ finally{fs.rmSync(root,{recursive:true,force:true});}
+});

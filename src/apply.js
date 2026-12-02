@@ -48,7 +48,7 @@ function postingFrames(page){
    }
   }
  }catch{}
- return frames;
+ return frames.length>1?frames.slice(0,-1):frames;
 }
 export async function getMeta(page,text='',config={},source=''){
  let best=null;
@@ -70,7 +70,9 @@ export async function getMeta(page,text='',config={},source=''){
    const headings=[...new Set([...data.h1,...data.atsHeadings].filter(t=>plausibleRoleTitle(t,config)))];
    const title=(structured&&plausibleRoleTitle(structured.title,config)?structured.title:headings.length===1?headings[0]:'');
    const og=/^(?:lever|greenhouse|ashby|workable|smartrecruiters|job portal)$/i.test(data.og)?'':data.og;
-   const company=structured?.company||companyFromAtsUrl(frame.url())||og||text.match(/(?:^|\n)\s*(?:company|organization|employer)\s*:\s*([^\n]{2,80})/im)?.[1]?.trim()||'';
+   const jobrightTitle=/^https:\/\/(?:www\.)?jobright\.ai\/jobs\/info\//i.test(frame.url())?data.titleTag.match(/^(.+?) @ (.+?) \| Jobright\.ai$/i):null;
+   const jobrightCompany=jobrightTitle&&title&&jobrightTitle[1].trim().toLowerCase()===title.trim().toLowerCase()?jobrightTitle[2].trim():'';
+   const company=structured?.company||companyFromAtsUrl(frame.url())||jobrightCompany||og||text.match(/(?:^|\n)\s*(?:company|organization|employer)\s*:\s*([^\n]{2,80})/im)?.[1]?.trim()||'';
    if(!best)best={title:(data.h1[0]||data.titleTag.split('|')[0].trim()||'Unknown role').slice(0,160),company:String(company).slice(0,120),validated:false};
    if(title&&unique.length<=1)return {title:title.slice(0,160),company:String(company).slice(0,120),validated:true,frame};
   }
@@ -420,6 +422,7 @@ export async function processJob({context,job,config,profile,resumePath,outboxDi
     const maxSteps=Math.max(1,Math.min(20,Number(config.maxApplicationSteps)||14));
     for (let step=0; step<maxSteps; step++) {
       checkActive();progress(`application-step-${step+1}`);
+      if(form?.profileBased){result.status='needs-review';result.blocker='Wellfound profile-based application dialog recognized; verify attached profile/resume and answer employer question manually. No submission attempted.';markApplicationStarted();await saveReviewQuestions(form.root);return result;}
       await startSimplifyAcrossPages();
       const page=activePage(pages,basePage);
       if (!page || page.isClosed()) {result.status='needs-review';result.blocker='Application window closed';return result;}
@@ -431,7 +434,13 @@ export async function processJob({context,job,config,profile,resumePath,outboxDi
       if (gate) {result.status=gate;result.blocker=gate==='authentication-required'?'Login required in the dedicated Chrome profile':'Human verification required';return result;}
       form=await findApplicationScope(page);
       if(await stopAtProfile(page,form))return result;
-      if(!form) {result.status='needs-review';result.blocker='Application form disappeared or moved into unsupported UI';return result;}
+      if(!form) {
+        result.status='needs-review';
+        const preliminary=/smartrecruiters\.com$/i.test(new URL(page.url()).hostname)&&await page.locator('sr-screening-questions-form').isVisible().catch(()=>false);
+        result.blocker=preliminary?'SmartRecruiters preliminary screening questions require manual review (custom controls); no further clicks.':'Application form disappeared or moved into unsupported UI';return result;
+      }
+      if(form.profileBased){result.status='needs-review';result.blocker='Wellfound profile-based application dialog recognized; verify attached profile/resume and answer employer question manually. No submission attempted.';markApplicationStarted();await saveReviewQuestions(form.root);return result;}
+
       const before=await getRequiredBlockers(form.root,resumePath);
       if(await stopAtProfile(page,form))return result;
       // Ask the installed Simplify Copilot in-page panel to fill FIRST.

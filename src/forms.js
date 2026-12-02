@@ -37,9 +37,10 @@ async function scopeScore(root) {
     const rootMeta=await root.evaluate(e=>({id:e.id||'',tag:e.tagName.toLowerCase(),
       fields:[...e.querySelectorAll('input,textarea,select')].slice(0,100).map(x=>`${x.name||''} ${x.id||''}`).join(' '),
       profileEdit:!!e.querySelector('form#edit_user'),
+      contactForm:!!e.querySelector('form[id*="contact" i]'),
       formCount:e.querySelectorAll('form').length}));
-    if(nonApplicationForm.test(rootMeta.id) ||
-      (rootMeta.tag==='body' && rootMeta.profileEdit))return -1;
+    if(/(?:^|[-_])(?:contact[-_]?form|contact[-_]?us)(?:$|[-_])/i.test(rootMeta.id) || nonApplicationForm.test(rootMeta.id) ||
+      (rootMeta.tag==='body' && rootMeta.profileEdit)||rootMeta.contactForm)return -1;
     const fields = await root.locator(FIELD_QUERY).count();
     if (fields < 2) return -1;
     const details = await root.locator(FIELD_QUERY).evaluateAll(els => els.slice(0,65).map(e => {
@@ -62,13 +63,28 @@ async function scopeScore(root) {
 export async function findApplicationScope(page) {
   if(isAccountProfilePage(page.url?.()))return null;
   let best = null;
-  for (const frame of page.frames()) {
+  const frames=page.frames();
+  // iCIMS embeds the requisition. Do not score the corporate wrapper's
+  // marketing/contact form, or any unrelated embedded frame as a job form.
+  let allowed=frames;
+  try{const u=new URL(page.url());if(/\.icims\.com$/i.test(u.hostname)&&/\/jobs\/\d+\//i.test(u.pathname)){
+    const req=u.pathname.match(/\/jobs\/(\d+)\//i)?.[1];
+    const embedded=frames.filter(f=>{try{const v=new URL(f.url());return f!==page.mainFrame()&&v.hostname===u.hostname&&v.pathname.match(/\/jobs\/(\d+)\//i)?.[1]===req;}catch{return false;}});
+    if(embedded.length)allowed=embedded;
+  }}catch{}
+  for (const frame of allowed) {
     if(isAccountProfilePage(frame.url()))continue;
     // Ashby's React form has its final button beside, not inside, the field container.
     // The captured ATS markup has both under div#form; require that exact host and structure.
     if(/^https:\/\/jobs\.ashbyhq\.com\//i.test(frame.url())){
       const root=frame.locator('div#form').filter({has:frame.locator('.ashby-application-form-container')});
       if(await root.count()===1 && await scopeScore(root)>=0)return {root,frame,score:1000};
+    }
+    // Wellfound's observed one-question application modal uses an existing
+    // account profile. Identify it precisely, but never infer resume proof.
+    if(/^https:\/\/(?:www\.)?wellfound\.com\/jobs\/\d+-/i.test(frame.url())){
+      const modal=frame.locator('[role="dialog"].ReactModal__Content--after-open').filter({has:frame.getByRole('button',{name:'Send application',exact:true})});
+      if(await modal.count()===1&&await modal.isVisible().catch(()=>false)&&await modal.locator('h3').count()===1&&await modal.locator('h4').count()>=1&&await modal.locator('textarea[name="userNote"],textarea[name^="customQuestionAnswers["]').count()>=1)return {root:modal,frame,score:1000,profileBased:true};
     }
     const candidates=frame.locator(SCOPES);
     const n=Math.min(40,await candidates.count().catch(()=>0));
@@ -80,7 +96,7 @@ export async function findApplicationScope(page) {
     // Workday and some React ATS render fields directly in the body.
     const body=frame.locator('body');
     const bodyScore=await scopeScore(body);
-    if (!best && bodyScore>=0 && !/^https:\/\/(?:www\.)?jobright\.ai\//i.test(frame.url())) best={root:body,frame,score:bodyScore};
+    if (!best && bodyScore>=0 && !await body.locator('form[id*="contact" i]').count().catch(()=>0) && !/^https:\/\/(?:www\.)?jobright\.ai\//i.test(frame.url())) best={root:body,frame,score:bodyScore};
   }
   return best;
 }
