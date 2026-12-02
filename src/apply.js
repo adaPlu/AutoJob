@@ -5,12 +5,12 @@ import { hashJob, updateLedger } from './submission-ledger.js';
 import { plausibleRoleTitle, postingRemoteStatus, foreignLocationRestriction, usRemoteLocation } from './eligibility.js';
 import { isJobUrl, fitScore as computeFitScore } from './discover.js';
 import {applicationGate} from './session.js';
-import { findApplicationScope, fillApplicationScope, inspectApplicationResume, getRequiredBlockers, getLegalConsentBlockers, smartConsentBlockers, formFingerprint, getAction, isAccountProfilePage, isProfileRedirect } from './forms.js';
+import { findApplicationScope, fillApplicationScope, inspectApplicationResume, getRequiredBlockers, getLegalConsentBlockers, smartConsentBlockers, auditApplicantFields, formFingerprint, getAction, isAccountProfilePage, isProfileRedirect } from './forms.js';
 import { trySimplifyAutofill, trySimplifyStartApplicationOnPages, simplifySettings } from './simplify-copilot.js';
 import { handleSiteAcknowledgements } from './acknowledgements.js';
 import {readAnswers} from './answer-bank.js';
 import { collectScreeningReview,fillStoredScreening,fillRoleAnswers } from './screening-questions.js';
-import { fillCoverLetterFields } from './cover-letter.js';
+import { fillCoverLetterFields,verifyCoverLetterFields } from './cover-letter.js';
 import { shouldSkipLowFit, tailorResume } from './resume-tailoring.js';
 import { possibleDuplicate, employerFromPostingUrl } from './job-identity.js';
 import { CONFIRMATION_TEXT, FAILURE_TEXT, CHALLENGE_TEXT,
@@ -293,6 +293,7 @@ async function saveVerificationArtifact(page, outboxDir, job, result, observatio
     changedToConfirmationUrl:!!observation?.successUrl,
     independentAppliedCheck:!!result.independentApplied,
     resumeUploadVerified:result.resume_upload_verified==='yes',
+    coverLetterUsed:result.cover_letter_used,coverLetterPath:result.cover_letter_path,applicationQuality:result.applicationQuality||[],
     button:result.submitButton || '', screenshotCaptured:false, htmlCaptured:false
   };
   try { await page.screenshot({path:path.join(dir,`${base}.png`),fullPage:true,timeout:12000}); artifact.screenshotCaptured=true; }
@@ -321,7 +322,7 @@ export async function processJob({context,job,config,profile,resumePath,outboxDi
     resume_upload_verified:'no',cover_letter_used:'no',submission_verified:'no',verification_evidence:'',
     stepsCompleted:0,fieldsFilled:0,requiredBlockers:[],simplifyClicks:0,simplifyStartClicks:0,simplifyStatus:'not-tested',
     blocker:'',artifact_path:'',confirmation_url:'',independentApplied:false,submitButton:'',
-    cookie_banners_accepted:0,site_notices_dismissed:0,review_questions_path:'',cover_letter_path:''
+    cookie_banners_accepted:0,site_notices_dismissed:0,review_questions_path:'',cover_letter_path:'',applicationQuality:[]
   };
   let writeAhead=false, attemptedClick=false, coverDraft=null;
   const markApplicationStarted=()=>{
@@ -509,7 +510,7 @@ export async function processJob({context,job,config,profile,resumePath,outboxDi
       // A missing verified fact or unsupported required upload format blocks submission.
       const letter=await fillCoverLetterFields({root:form.root,profile,config,
         job:{url:job.url,title:result.title,company:result.company},
-        postingText:original,outboxDir,draft:coverDraft});
+        postingText:original,outboxDir,draft:coverDraft,resumePath});
       if(letter.draft?.ok)coverDraft=letter.draft;
       if(letter.used==='generated'){
         result.cover_letter_used='generated';result.cover_letter_path=letter.path;
@@ -538,6 +539,10 @@ export async function processJob({context,job,config,profile,resumePath,outboxDi
         result.fieldsFilled += await fillRoleAnswers(form.root,{title:result.title,company:result.company},profile,original);
         resumeEverVerified=resumeEverVerified || second.resumeInfo.verified;
         if(resumeEverVerified){result.resume_upload_verified='yes';result.resume_used=resumeName||second.resumeInfo.filename;}
+        const refreshedLetter=await fillCoverLetterFields({root:form.root,profile,config,job:{url:job.url,title:result.title,company:result.company},postingText:original,outboxDir,draft:coverDraft,resumePath});
+        if(refreshedLetter.draft?.ok)coverDraft=refreshedLetter.draft;
+        if(refreshedLetter.used==='generated'){result.cover_letter_used='generated';result.cover_letter_path=refreshedLetter.path;result.fieldsFilled+=refreshedLetter.inserted;}
+        if(refreshedLetter.errors.length){markApplicationStarted();result.status='needs-review';result.blocker='Required cover letter needs review: '+refreshedLetter.errors.join('; ');return result;}
         blockers=await getRequiredBlockers(form.root,resumePath);
       }
       // The original Jobicy/Quora failure navigated to /my-profile while
@@ -564,6 +569,8 @@ export async function processJob({context,job,config,profile,resumePath,outboxDi
       }
       if (blockers.length) {result.status='needs-review';result.blocker=`Required fields need truthful answers: ${blockers.join('; ')}`;await saveReviewQuestions(form.root);return result;}
 
+      if(config.coverLetter?.resumeGrounded===true){const proof=await verifyCoverLetterFields({root:form.root,config,draft:coverDraft,outboxDir,job:{url:job.url,title:result.title,company:result.company}});if(proof.errors.length){result.status='needs-review';result.blocker=proof.errors.join('; ');return result;}}
+      if(config.applicationQualityAudit===true){const audit=await auditApplicantFields(form.root,profile);result.applicationQuality.push({step:step+1,...audit});if(audit.blockers.length){result.status='needs-review';result.blocker='Applicant field audit: '+audit.blockers.join('; ');return result;}}
       const submit=await getAction(form.root,SUBMIT_PATTERNS);
       if (submit) {
         if (!config.autoSubmit) {result.status='ready-for-submit';return result;}
@@ -579,6 +586,8 @@ export async function processJob({context,job,config,profile,resumePath,outboxDi
         // Never submit when HTML5 validation or unresolved required items remain.
         const finalResume=await inspectApplicationResume(form.root,resumePath,{waitForUpload:true});
         if((config.requireResumeUpload??true)&&finalResume.resumeInfo.hasFileInput&&!finalResume.resumeInfo.verified){result.status='needs-review';result.blocker='Resume attachment no longer verified immediately before submit; no final click.';result.resume_upload_verified='no';return result;}
+        if(config.coverLetter?.resumeGrounded===true){const proof=await verifyCoverLetterFields({root:form.root,config,draft:coverDraft,outboxDir,job:{url:job.url,title:result.title,company:result.company}});if(proof.errors.length){result.status='needs-review';result.blocker='Before submit: '+proof.errors.join('; ');return result;}}
+        if(config.applicationQualityAudit===true){const audit=await auditApplicantFields(form.root,profile);result.applicationQuality.push({step:step+1,final:true,...audit});const consent=await getLegalConsentBlockers(form.root);if(audit.blockers.length||consent.length){result.status='needs-review';result.blocker='Before submit: '+[...audit.blockers,...consent].join('; ');return result;}}
         const finalBlockers=await getRequiredBlockers(form.root,resumePath);
         if(finalBlockers.length){result.status='needs-review';result.blocker=`Before submit: ${finalBlockers.join('; ')}`;await saveReviewQuestions(form.root);return result;}
         const beforeSubmit=new Map();

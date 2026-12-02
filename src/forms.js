@@ -538,6 +538,33 @@ export async function getRequiredBlockers(root,resumePath='') {
   return [...new Set(missing)].slice(0,20);
 }
 
+// Verify unambiguous identity/contact controls, including prefilled values.
+// Never rewrite a user's existing answer on the basis of a fuzzy field label.
+export async function auditApplicantFields(root,profile){
+ const fields=await root.locator('input:not([type="hidden"]):not([type="file"]),textarea,select').evaluateAll(els=>els.filter(e=>!e.disabled&&e.getClientRects().length&&getComputedStyle(e).visibility!=='hidden').map(e=>{
+  const label=[...(e.labels||[])].map(x=>{const copy=x.cloneNode(true);copy.querySelectorAll('input,textarea,select,button').forEach(y=>y.remove());return copy.textContent;}).join(' ')||e.getAttribute('aria-label')||String(e.getAttribute('aria-labelledby')||'').split(/\s+/).map(id=>e.ownerDocument.getElementById(id)?.textContent||'').join(' ')||e.getAttribute('autocomplete')||e.name||e.id||'';
+  return {label,kind:e.type||e.tagName.toLowerCase(),value:e.value||'',selected:e.tagName==='SELECT'?e.options[e.selectedIndex]?.textContent||'':'',required:!!e.required||e.getAttribute('aria-required')==='true',valid:e.checkValidity?.()??true};
+ })).catch(()=>null);
+ if(!fields)return {checked:0,required:0,blockers:['Application field audit could not read the form.']};
+ const blockers=[];let checked=0,required=0;
+ const labels=new Map([['first name','firstName'],['given name','firstName'],['last name','lastName'],['family name','lastName'],['surname','lastName'],['full name','fullName'],['name','fullName'],['legal name','fullName'],['email','email'],['email address','email'],['e mail','email'],['phone','phone'],['phone number','phone'],['mobile number','phone'],['telephone','phone'],['city','city'],['state','state'],['province','state'],['country','country'],['postal code','postalCode'],['zip code','postalCode'],['linkedin','linkedin'],['linkedin url','linkedin'],['linkedin profile','linkedin'],['github','github'],['github url','github'],['portfolio','portfolio'],['portfolio url','portfolio']]);
+ for(const f of fields){
+  if(f.required)required++;
+  if(!f.valid&&!['file','radio','checkbox'].includes(f.kind))blockers.push('Native validation: '+compact(f.label).slice(0,120));
+  const label=norm(f.label.replace(/\b(?:required|optional)\b/gi,'').replace(/[*\u2731\u2733]+/g,''));
+  const key=labels.get(label);if(!key||['radio','checkbox','submit','button','password'].includes(f.kind))continue;
+  const expected=key==='fullName'?(profile.fullName||[profile.firstName,profile.lastName].filter(Boolean).join(' ')):profile[key];
+  if(!compact(expected))continue;
+  checked++;
+  const value=compact(f.selected||f.value);
+  const phone=v=>String(v).replace(/\D/g,'').replace(/^1(?=\d{10}$)/,'');
+  const link=v=>String(v).trim().toLowerCase().replace(/^https?:\/\/(?:www\.)?/,'').replace(/\/$/,'');
+  const equal=key==='phone'?phone(value)===phone(expected):['linkedin','github','portfolio'].includes(key)?link(value)===link(expected):key==='email'?value.toLowerCase()===String(expected).trim().toLowerCase():matchesOption(value,f.value,expected);
+  if(!value||!equal)blockers.push('Applicant '+key+' missing or inconsistent with verified profile');
+ }
+ return {checked,required,blockers:[...new Set(blockers)]};
+}
+
 export async function formFingerprint(root) {
   try {return await root.locator('input,textarea,select,button,[role="combobox"]').evaluateAll(els =>
     els.slice(0,120).map(e=>[e.tagName,e.id,e.name,e.getAttribute('aria-label'),e.getAttribute('data-automation-id'),e.getAttribute('type'),e.textContent?.slice(0,90),e.value].join(':')).join('|'));

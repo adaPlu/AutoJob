@@ -1,6 +1,7 @@
 {
   "chromeCdpUrl": "http://127.0.0.1:9222",
   "strictRemote": true,
+  "applicationQualityAudit": true,
   "usOnly": true,
   "autoSubmit": true,
   "requireResumeUpload": true,
@@ -111,7 +112,8 @@
   "coverLetterText": "",
   "coverLetter": {
     "enabled": true,
-    "generateForOptional": false
+    "generateForOptional": true,
+    "resumeGrounded": true
   },
   "maxDiscoverySearchesPerRun": 100,
   "jobUrls": [],

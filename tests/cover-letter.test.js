@@ -139,3 +139,26 @@ test('application flow drafts and attaches a required letter without submitting'
   assert.match(fs.readFileSync(path.join(tmp,r.cover_letter_path),'utf8'),/Python/);
  }finally{await browser?.close();fs.rmSync(tmp,{recursive:true,force:true});}
 });
+
+
+test('resume-grounded letter excludes unsupported profile facts and posting-only skills',()=>{
+ const letter=generateCoverLetter({profile:{...profile,summary:'Unverified 10 years of experience',projects:[{name:'Unverified project',description:'Led a team',technologies:['Python']}]},job,postingText:posting+' Kubernetes',resumeText:'Taylor Applicant\nSkills: Python, Java\nEducation: Computer Science'});
+ assert.equal(letter.ok,true);assert.match(letter.text,/Python/);assert.doesNotMatch(letter.text,/PostgreSQL|10 years|Kubernetes|Led a team|Unverified project/);assert.equal(generateCoverLetter({profile,job,postingText:posting,resumeText:''}).ok,false);
+});
+
+test('resume-grounded workflow replaces stale explicit letter, then detects changed or missing attachment', {skip:process.env.RUN_BROWSER_TESTS!=='1'},async()=>{
+ const {chromium}=await import('playwright-core');const {verifyCoverLetterFields}=await import('../src/cover-letter.js');const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'cover-quality-'));let browser;
+ try{
+  browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH||'/usr/bin/chromium',headless:true,args:['--no-sandbox']});const page=await browser.newPage();await page.setContent('<form><label>Cover Letter <textarea name="cover_letter" required>Old letter</textarea></label><label>Cover Letter <input type="file" name="cover_letter_file" accept=".pdf" required></label></form>');const root=page.locator('form');const config={coverLetter:{resumeGrounded:true,generateForOptional:true}};
+  const draft=generateCoverLetter({profile,job,postingText:posting,resumeText:'Taylor Applicant Skills: Python, Java'});
+  const filled=await fillCoverLetterFields({root,profile,config,job,postingText:posting,outboxDir:tmp,draft});assert.equal(filled.inserted,2);assert.equal((await verifyCoverLetterFields({root,config,draft,job,outboxDir:tmp})).verified,2);
+  await page.locator('textarea').fill('Changed');assert.equal((await verifyCoverLetterFields({root,config,draft,job,outboxDir:tmp})).errors.length,1);await page.locator('textarea').fill(draft.text);
+  await page.locator('input').setInputFiles({name:path.basename(filled.pdfPath),mimeType:'application/pdf',buffer:Buffer.from('wrong file bytes')});assert.equal((await verifyCoverLetterFields({root,config,draft,job,outboxDir:tmp})).errors.length,1);
+  await page.locator('input').setInputFiles([]);assert.equal((await verifyCoverLetterFields({root,config,draft,job,outboxDir:tmp})).errors.length,1);
+ }finally{await browser?.close();fs.rmSync(tmp,{recursive:true,force:true});}
+});
+
+test('identity audit detects incorrect prefilled contact values without guessing or rewriting', {skip:process.env.RUN_BROWSER_TESTS!=='1'},async()=>{
+ const {chromium}=await import('playwright-core');const {auditApplicantFields}=await import('../src/forms.js');const b=await chromium.launch({executablePath:process.env.CHROMIUM_PATH||'/usr/bin/chromium',headless:true,args:['--no-sandbox']});
+ try{const p=await b.newPage();await p.setContent('<form><label>First Name<input required value="Taylor"></label><label>Email<input type="email" required value="wrong@example.test"></label><label>Phone Number<input value="+1 (555) 012-1234"></label><label>Country<select><option value="US">United States</option></select></label><label>Employer name<input value="Different"></label></form>');const root=p.locator('form');const audit=await auditApplicantFields(root,{...profile,email:'taylor@example.test',phone:'5550121234',country:'United States'});assert.equal(audit.checked,4);assert.deepEqual(audit.blockers,['Applicant email missing or inconsistent with verified profile']);assert.equal(await p.locator('input[type=email]').inputValue(),'wrong@example.test');await p.locator('input[type=email]').fill('taylor@example.test');assert.deepEqual((await auditApplicantFields(root,{...profile,email:'taylor@example.test',phone:'5550121234',country:'United States'})).blockers,[]);}finally{await b.close();}
+});

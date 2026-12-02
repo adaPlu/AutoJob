@@ -425,3 +425,7 @@ Known aggregate search URLs are rejected, individual We Work Remotely job URLs a
 ### US-only remote eligibility
 
 Set `usOnly: true` to require evidence that a remote role permits workers in the United States before any application action. Explicit foreign-only locations and unknown worker eligibility are skipped. Worldwide and North America roles remain eligible unless the United States is excluded. Foreign headquarters alone are not disqualifying. Structured applicant location requirements, feed regions, explicit location headings and residency requirements inform this check; ambiguous locations are not assumed US eligible.
+
+### Application quality and resume-grounded letters
+
+`applicationQualityAudit` checks clearly labeled identity/contact fields against the verified applicant profile before advancing and submitting. Mismatches are held for review; unknown screening facts are not guessed. `coverLetter.resumeGrounded` extracts the exact configured PDF used for the application and limits letter qualifications to resume-supported facts. `generateForOptional` includes explicit optional cover-letter slots. Text and native selected file bytes are rechecked before advancing/submitting; unsupported or unverified required letters are held. Files are content-addressed to avoid stale drafts. Employer server upload confirmation is not inferred from native file selection.
