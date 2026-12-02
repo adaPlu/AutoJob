@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-import { plausibleRoleTitle } from './eligibility.js';
+import { plausibleRoleTitle,usRemoteLocation } from './eligibility.js';
 import { normalizeUrl } from './discover.js';
 
 // Public discovery feeds only. They are NOT application submission services.
@@ -34,6 +34,7 @@ export function convertJobicy(data, config) {
   for (const item of Array.isArray(data?.jobs)?data.jobs:[]) {
     const title=clean(item.jobTitle),url=safeUrl(item.url);
     if (!url || !/jobicy\.com$/.test(new URL(url).hostname) || !allowedRegion(item.jobGeo)) continue;
+    if(config.usOnly===true&&usRemoteLocation(title,clean(item.jobExcerpt)+'\n'+clean(item.jobDescription),{region:item.jobGeo}).status!=='eligible')continue;
     if (!accepted(title,`${item.jobExcerpt || ''} ${item.jobDescription || ''}`,config)) continue;
     out.push({source:'jobicy',url,anchorText:title,title,company:clean(item.companyName),query:'Jobicy remote API',publishedAt:item.pubDate||'',region:clean(item.jobGeo),feedId:String(item.id||'')});
   }

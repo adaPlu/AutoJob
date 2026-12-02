@@ -38,3 +38,6 @@ test('feed pagination de-duplicates and preserves cursor correctly',async()=>{
 test('feed failure propagates to caller for fallback, rather than fabricating jobs',async()=>{
  await assert.rejects(()=>discoverFromFeed('remotive',config,5,{fetchFn:async()=>({ok:false,status:429})}),/429/);
 });
+
+
+test('US-only feed rejects unknown and explicit foreign requirements',()=>{const strict={...config,usOnly:true};const a=job('Junior Software Engineer',10,'USA'),b=job('Junior Software Engineer',11,'Europe'),c=job('Junior Software Engineer',12,'');c.jobExcerpt='Fully remote';const d=job('Junior Software Engineer (India)',13,'USA');d.jobExcerpt='Remote';assert.deepEqual(convertJobicy({jobs:[a,b,c,d]},strict).map(x=>x.feedId),['10']);});

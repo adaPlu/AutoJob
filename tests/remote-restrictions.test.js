@@ -1,2 +1,9 @@
-import test from 'node:test';import assert from 'node:assert/strict';import {postingRemoteStatus} from '../src/eligibility.js';
+import test from 'node:test';import assert from 'node:assert/strict';import {postingRemoteStatus,usRemoteLocation} from '../src/eligibility.js';
 test('office-first and mandatory weekly office attendance are not remote-only',()=>{for(const text of ['Office-first with remote flexibility','Remote role with 1 day per week in the office','Remote only after probation','Remote subject to manager approval','Not a fully remote position'])assert.equal(postingRemoteStatus(text).eligible,false,text);assert.equal(postingRemoteStatus('Fully remote software engineer, United States').eligible,true);});
+
+
+test('US-only worker eligibility excludes foreign locations, not foreign company mentions',()=>{
+ for(const [title,text,extra] of [['Java Engineer (Poland)','Fully remote',{}],['Software Engineer - Remote India','Remote role',{}],['Software Engineer','Location: Remote - Europe',{}],['Software Engineer','Applicants must be based in Canada.',{}],['Software Engineer','Remote', {applicantLocations:['PL']}],['Software Engineer','Location: Remote - USA',{applicantLocations:['GB']}],['Software Engineer','Remote',{region:'LATAM'}],['Software Engineer','Worldwide excluding US',{}]])assert.equal(usRemoteLocation(title,text,extra).status,'foreign',title+' '+text);
+ for(const [title,text,extra] of [['Java Engineer','Location: Remote - US\nOur headquarters are in Germany.',{}],['Software Engineer','Remote',{applicantLocations:['US','CA']}],['Software Engineer','Remote within the United States. We serve customers in India.',{}],['Software Engineer','Remote',{region:'Worldwide'}],['Software Engineer','Location: Canada or United States',{}]])assert.equal(usRemoteLocation(title,text,extra).status,'eligible',title+' '+text);
+ assert.equal(usRemoteLocation('Software Engineer','Fully remote. Offices in Poland.').status,'unknown');
+});

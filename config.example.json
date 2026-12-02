@@ -1,6 +1,7 @@
 {
   "chromeCdpUrl": "http://127.0.0.1:9222",
   "strictRemote": true,
+  "usOnly": true,
   "autoSubmit": true,
   "requireResumeUpload": true,
   "submissionVerifyTimeoutMs": 30000,
