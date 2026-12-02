@@ -19,7 +19,7 @@ function screeningQuestion(e) {
   if(!group)return {question:'',group:null};
   const byId=id=>e.ownerDocument.getElementById(id)?.textContent||'';
   const aria=group.getAttribute('aria-label')||String(group?.getAttribute('aria-labelledby')||'').split(/\s+/).map(byId).join(' ');
-  const heading=group.querySelector('legend,[data-automation-id*="label"],[data-testid*="question-label" i],.application-label,.question-title,.question-label,h2,h3,h4');
+  const heading=group.querySelector('legend,[data-automation-id*="label"],[data-testid*="question-label" i],.application-label,.question-title,.question-label,.ashby-application-form-question-title,h2,h3,h4');
   const question=String(aria||heading?.textContent||'').replace(/\s+/g,' ').trim().slice(0,280);
   return {question,group};
 }
@@ -42,7 +42,7 @@ export async function fillExplicitScreeningChoices(root, applicationAnswers={},s
       const ctx=(find?{
         aria:find.getAttribute('aria-label')||'',
         labelledby:find.getAttribute('aria-labelledby')||'',
-        heading:find.querySelector('legend,[data-automation-id*="label"],[data-testid*="question-label" i],.application-label,.question-title,.question-label,h2,h3,h4')?.textContent||''
+        heading:find.querySelector('legend,[data-automation-id*="label"],[data-testid*="question-label" i],.application-label,.question-title,.question-label,.ashby-application-form-question-title,h2,h3,h4')?.textContent||''
       }:{});
       const linked=ctx.labelledby?.split(/\s+/).map(id=>e.ownerDocument.getElementById(id)?.textContent||'').join(' ');
       const labels=[...(e.labels||[])].map(x=>x.textContent||'').join(' ')||e.closest('label')?.textContent||e.getAttribute('aria-label')||e.getAttribute('data-value')||'';
@@ -69,6 +69,36 @@ export async function fillExplicitScreeningChoices(root, applicationAnswers={},s
     }catch{}
   }
   return filled;
+}
+
+// Ashby's required Yes/No widget is a pair of pressed buttons and a hidden
+// checkbox, not a native required radio group. Only inspect the actual ATS DOM.
+export async function ashbyYesNoQuestions(root,choose=null){
+ const result=[];
+ const fields=root.locator('.ashby-application-form-field-entry:has(.ashby-application-form-input-yesno)');
+ for(let i=0,n=Math.min(80,await fields.count().catch(()=>0));i<n;i++){
+  const field=fields.nth(i);if(!await field.isVisible().catch(()=>false))continue;
+  const q=await field.evaluate(e=>{
+   if(e.ownerDocument.location.hostname!=='jobs.ashbyhq.com')return null;
+   const label=e.querySelector(':scope > .ashby-application-form-question-title');
+   const widget=e.querySelector('.ashby-application-form-input-yesno');
+   if(!label||!widget)return null;
+   const question=label.textContent.replace(/\s+/g,' ').trim();
+   const required=label.getAttribute('aria-required')==='true'||[...label.classList].some(c=>/^_required_/.test(c))||/[*\u2731\u2733]\s*$/.test(question);
+   const buttons=[...widget.querySelectorAll('button.ashby-application-form-input-yesno-option[data-option][aria-pressed]')];
+   const options=buttons.map(b=>b.textContent.trim());
+   if(!required||!question||question.length>=280||buttons.length!==2||options.join('|')!=='Yes|No'||buttons.map(b=>b.getAttribute('data-option')).join('|')!=='yes|no')return null;
+   return {question,type:'single-select',options,required:true,answered:buttons.filter(b=>b.getAttribute('aria-pressed')==='true').length===1};
+  }).catch(()=>null);
+  if(!q)continue;
+  result.push(q);
+  if(q.answered||!choose||manualOnlyQuestion(q.question)||restricted.test(q.question))continue;
+  const answer=choose(q);if(!q.options.includes(answer))continue;
+  const loc=field.locator('button.ashby-application-form-input-yesno-option[data-option="'+answer.toLowerCase()+'"]');
+  if(await loc.count().catch(()=>0)!==1||!await loc.isVisible().catch(()=>false)||!await loc.isEnabled().catch(()=>false))continue;
+  try{await loc.click({timeout:2200});q.filled=await loc.getAttribute('aria-pressed')==='true';q.answered=q.filled;}catch{}
+ }
+ return result;
 }
 
 // Only open the identified required widget; bind to its own ARIA popup.
@@ -147,7 +177,7 @@ export async function collectScreeningReview(root){
       if(!group&&e.tagName!=='SELECT'&&e.getAttribute('role')!=='combobox')continue;
       const aria=group?.getAttribute('aria-label')||'';
       const linked=String(group?.getAttribute('aria-labelledby')||'').split(/\s+/).map(id=>e.ownerDocument.getElementById(id)?.textContent||'').join(' ');
-      const head=group?.querySelector('legend,[data-automation-id*="label"],[data-testid*="question-label" i],.application-label,.question-title,.question-label,h2,h3,h4')?.textContent||'';
+      const head=group?.querySelector('legend,[data-automation-id*="label"],[data-testid*="question-label" i],.application-label,.question-title,.question-label,.ashby-application-form-question-title,h2,h3,h4')?.textContent||'';
       const direct=([...e.labels||[]].map(x=>x.textContent||'').join(' ')||e.getAttribute('aria-label')||'');
       const question=String((e.tagName==='SELECT'||e.getAttribute('role')==='combobox')?(direct||aria||linked||head||''):(aria||linked||head||'')).replace(/\s+/g,' ').trim().slice(0,280);
       if(!question)continue;
@@ -155,7 +185,7 @@ export async function collectScreeningReview(root){
       const selected=e.checked===true||e.getAttribute('aria-checked')==='true';
       const label=([...(e.labels||[])].map(x=>x.textContent||'').join(' ')||e.closest('label')?.textContent||e.getAttribute('aria-label')||e.getAttribute('data-value')||'').replace(/\s+/g,' ').trim().slice(0,180);
       const entry=out.get(question)||{question,type:kind==='checkbox'?'multi-select':kind==='radio'?'single-select':'dropdown',options:[],answered:false,required:false};
-      entry.required=entry.required||e.required===true||e.getAttribute('aria-required')==='true'||group?.getAttribute('aria-required')==='true'||/[*\u2731\u2733]\s*$/.test(question);
+      entry.required=entry.required||e.required===true||e.getAttribute('aria-required')==='true'||group?.getAttribute('aria-required')==='true'||/[*\u2731\u2733]\s*$/.test(question)||!!(group?.ownerDocument.location.hostname==='jobs.ashbyhq.com'&&[...group.querySelectorAll('.ashby-application-form-question-title')].some(l=>[...l.classList].some(c=>/^_required_/.test(c))));
       if(e.tagName==='SELECT'){
         for(const opt of [...e.options].slice(0,80)){
           const choice=String(opt.textContent||'').replace(/\s+/g,' ').trim().slice(0,180);
@@ -179,6 +209,7 @@ export async function collectScreeningReview(root){
    if(/^(?:first name|last name|full name|name|email(?: address)?|phone(?: number)?|address|city|state|zip(?: code)?|postal code|linkedin(?: url)?|github(?: url)?|portfolio|website)\s*\*?$/i.test(info.question)||/cover letter|resume|r[?e]sum[?e]/i.test(info.question))continue;
    captured.push(info);
   }
+  captured.push(...await ashbyYesNoQuestions(root));
   const custom=await collectCustomDropdowns(root);
   for(const q of custom){const i=captured.findIndex(x=>x.question===q.question&&x.type==='dropdown'&&!x.options.length);if(i>=0)captured[i]=q;else captured.push(q);}
   return captured;
@@ -211,7 +242,7 @@ export async function fillStoredScreening(root,job,records){
      const group=e.closest('fieldset,[role="radiogroup"],[role="group"],.application-question,.form-group,[data-automation-id="formField"],[data-testid*="question" i]');
      const direct=[...(e.labels||[])].map(x=>x.textContent||'').join(' ')||e.getAttribute('aria-label')||'';
      const linked=String(group?.getAttribute('aria-labelledby')||'').split(/\s+/).map(id=>e.ownerDocument.getElementById(id)?.textContent||'').join(' ');
-     const question=String(direct||group?.getAttribute('aria-label')||linked||group?.querySelector('legend,[data-automation-id*="label"],[data-testid*="question-label" i],.application-label,.question-title,.question-label,h2,h3,h4')?.textContent||'').replace(/\s+/g,' ').trim().slice(0,280);
+     const question=String(direct||group?.getAttribute('aria-label')||linked||group?.querySelector('legend,[data-automation-id*="label"],[data-testid*="question-label" i],.application-label,.question-title,.question-label,.ashby-application-form-question-title,h2,h3,h4')?.textContent||'').replace(/\s+/g,' ').trim().slice(0,280);
      const options=[...e.options].map(o=>o.textContent.replace(/\s+/g,' ').trim().slice(0,180)).filter(x=>x&&!/^(select|choose|please|--)\b/i.test(x));
      return {question,type:'dropdown',options,answered:!!e.value&&!/^(select|choose|please|--)\b/i.test(e.options[e.selectedIndex]?.textContent.trim()||'')};
     }).catch(()=>null);
@@ -221,7 +252,8 @@ export async function fillStoredScreening(root,job,records){
   }else choices[q.question]=saved.answer;
  }
  const custom=await collectCustomDropdowns(root,q=>matchingAnswer(records,job,q)?.answer);
- return filled+custom.filter(q=>q.filled).length+await fillExplicitScreeningChoices(root,choices,{job,records});
+ const ashby=await ashbyYesNoQuestions(root,q=>matchingAnswer(records,job,q)?.answer);
+ return filled+custom.filter(q=>q.filled).length+ashby.filter(q=>q.filled).length+await fillExplicitScreeningChoices(root,choices,{job,records});
 }
 
 export function draftRoleAnswer(question,job,profile,postingText){
