@@ -46,3 +46,18 @@ browserTest('Lever single posting headline h2 is recognized',async ctx=>{
 browserTest('Jobicy registration gate is not clicked or bypassed',async ctx=>{
  const p=await ctx.newPage();await ctx.route('**/*',r=>r.fulfill({contentType:'text/html',body:'<h1>Software Engineer</h1><a href="#job-application">Apply for this job</a><section id="job-application"><button id="jv-open-apply-auth" onclick="window.clicked=true">Apply Now</button></section>'}));await p.goto('https://jobicy.com/jobs/123456-software-engineer');const result=await clickApplicationEntry(p,[/^apply now$/i]);assert.equal(result.gate,'authentication-required');assert.equal(await p.evaluate(()=>!!window.clicked),false);
 });
+
+
+browserTest('Ashby required pressed-button work authorization prevents final click until exact answer supplied',async ctx=>{
+ const {getRequiredBlockers}=await import('../src/forms.js');const {collectScreeningReview,ashbyYesNoQuestions}=await import('../src/screening-questions.js');
+ const p=await ctx.newPage();const url='https://jobs.ashbyhq.com/fixture/11111111-1111-1111-1111-111111111111/application';
+ const question='Are you legally authorized to work in the country for which you are applying?';
+ await ctx.route(url,r=>r.fulfill({contentType:'text/html',body:`<form><div class="ashby-application-form-field-entry"><label class="_required_f7cvd_91 ashby-application-form-question-title">${question}</label><div class="ashby-application-form-input-yesno"><button type="button" class="ashby-application-form-input-yesno-option" data-option="yes" aria-pressed="false">Yes</button><button type="button" class="ashby-application-form-input-yesno-option" data-option="no" aria-pressed="false">No</button><input type="checkbox" style="display:none"></div></div></form><script>for(const b of document.querySelectorAll('button'))b.onclick=()=>{for(const a of document.querySelectorAll('button'))a.setAttribute('aria-pressed',String(a===b))}</script>`}));
+ await p.goto(url);const root=p.locator('form');
+ assert.ok((await getRequiredBlockers(root)).some(x=>x.includes(question)));
+ const captured=await collectScreeningReview(root);assert.ok(captured.some(q=>q.question===question&&q.required&&!q.answered&&q.options.join('|')==='Yes|No'));
+ assert.equal((await ashbyYesNoQuestions(root,()=>null))[0].answered,false);
+ assert.equal((await ashbyYesNoQuestions(root,()=> 'No'))[0].filled,true);
+ assert.equal((await getRequiredBlockers(root)).some(x=>x.includes(question)),false);
+ assert.equal((await ashbyYesNoQuestions(root,()=> 'Yes'))[0].answered,true);assert.equal(await p.locator('[data-option=no]').getAttribute('aria-pressed'),'true');
+});

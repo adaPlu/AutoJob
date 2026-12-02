@@ -1,0 +1,2 @@
+import test from 'node:test';import assert from 'node:assert/strict';import {postingRemoteStatus} from '../src/eligibility.js';
+test('office-first and mandatory weekly office attendance are not remote-only',()=>{for(const text of ['Office-first with remote flexibility','Remote role with 1 day per week in the office','Remote only after probation','Remote subject to manager approval','Not a fully remote position'])assert.equal(postingRemoteStatus(text).eligible,false,text);assert.equal(postingRemoteStatus('Fully remote software engineer, United States').eligible,true);});

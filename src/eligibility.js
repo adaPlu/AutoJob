@@ -16,8 +16,8 @@ export function plausibleRoleTitle(title, config={}) {
 export function postingRemoteStatus(text='') {
   const s=String(text).slice(0,24000);
   const positive=/\b(fully remote|100% remote|remote[- ]first|work from anywhere|work from home|remote within (?:the )?(?:united states|us|usa)|remote\s*[-–|(/]\s*(?:us|usa|united states)|location\s*[:\-]\s*remote|remote\s+position|work remotely|\bremote\b)/i.test(s);
-  const clearHybrid=/\b(hybrid|on[- ]site|onsite|must.{0,50}(?:relocate|commut|in[- ]office|onsite|on[- ]site)|[2-5]\s+days?\s+(?:per|a)\s+week\s+(?:in|at)\s+(?:the\s+)?office)\b/i.test(s);
-  const remoteConditional=/\b(remote\s+(?:not available|not offered)|no remote|not remote|remote\s+ineligible)\b/i.test(s);
+  const clearHybrid=/\b(hybrid|on[- ]site|onsite|office[- ]first|office[- ]based|in[- ]office (?:role|position|work)|must.{0,50}(?:relocate|commut|in[- ]office|onsite|on[- ]site)|[1-5]\s+days?\s+(?:per|a)\s+week\s+(?:in|at)\s+(?:the\s+)?office)\b/i.test(s);
+  const remoteConditional=/\b(remote\s+(?:not available|not offered)|no remote|not remote|remote\s+ineligible|remote\s+(?:only (?:after|following)|subject to (?:approval|manager approval))|not (?:a )?fully remote (?:role|position|job))\b/i.test(s);
   return {eligible:positive&&!clearHybrid&&!remoteConditional,remote:positive,onsiteOrHybrid:clearHybrid};
 }
 

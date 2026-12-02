@@ -3,7 +3,7 @@
 // Unanswered screening questions, legal attestations, EEO and CAPTCHA are NOT guessed.
 import fs from 'node:fs';
 import path from 'node:path';
-import { fillExplicitScreeningChoices } from './screening-questions.js';
+import { fillExplicitScreeningChoices,ashbyYesNoQuestions,exactScreeningChoices } from './screening-questions.js';
 import { isCoverLetterLabel, isResumeLabel } from './cover-letter.js';
 
 const compact = s => String(s ?? '').replace(/\s+/g, ' ').trim();
@@ -346,6 +346,7 @@ export async function fillApplicationScope({root,profile,config,resumePath}) {
   // Only select group answers explicitly supplied for this exact question.
   // No guessing employer size, industry, tenure, referrals or consent.
   fills+=await fillExplicitScreeningChoices(root,profile.applicationAnswers||{});
+  fills+=(await ashbyYesNoQuestions(root,q=>{const choices=exactScreeningChoices(q.question,profile.applicationAnswers||{});return choices.length===1?choices[0]:null;})).filter(q=>q.filled).length;
   fills+=await fillChoices(root,profile,config);
   // React/ARIA dropdowns seen on Workday and custom ATS forms.
   const combos=root.locator('[role="combobox"]:not(select),button[aria-haspopup="listbox"]:not([role="combobox"])');
@@ -403,6 +404,7 @@ export async function getLegalConsentBlockers(root) {
 // A missing answer is a review item, not a reason to lie or click Submit blindly.
 export async function getRequiredBlockers(root,resumePath='') {
   const missing=[];
+  for(const q of await ashbyYesNoQuestions(root))if(!q.answered)missing.push('Required Yes/No: '+q.question);
   const controls=root.locator('input[required],textarea[required],select[required],[aria-required="true"]');
   const seenRadio=new Set();
   for(let i=0,n=Math.min(150,await controls.count().catch(()=>0));i<n;i++) {
@@ -426,6 +428,12 @@ export async function getRequiredBlockers(root,resumePath='') {
     }
     else if(item.type!=='checkbox' && item.type!=='radio' && (!compact(item.value)||!item.valid)) missing.push(`${item.label}${item.validationMessage?`: ${item.validationMessage}`:''}`);
   }
+  const ashbyRadios=await root.locator('fieldset.ashby-application-form-input-radio-group:visible').evaluateAll(groups=>groups.filter(g=>g.ownerDocument.location.hostname==='jobs.ashbyhq.com').flatMap(g=>{
+    const label=g.querySelector('.ashby-application-form-question-title');
+    if(!label||![...label.classList].some(c=>/^_required_/.test(c))||g.querySelector('input[type="radio"]:checked'))return [];
+    return ['Radio: '+label.textContent.replace(/\s+/g,' ').trim()];
+  })).catch(()=>[]);
+  missing.push(...ashbyRadios);
   const ariaGroups=root.locator('[role="radiogroup"][aria-required="true"]');
   for(let i=0,n=Math.min(50,await ariaGroups.count().catch(()=>0));i<n;i++){
     const group=ariaGroups.nth(i);
