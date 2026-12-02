@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { isJobUrl, normalizeUrl, fitScore } from '../src/discover.js';
+import { isJobUrl, normalizeUrl, fitScore, rankDiscoveryLinks } from '../src/discover.js';
 import { plausibleRoleTitle, postingRemoteStatus, classificationFromApplication } from '../src/eligibility.js';
 const reject=[
 ['linkedin','https://www.linkedin.com/jobs/'],
@@ -47,4 +47,17 @@ test('job identity ignores tracking URLs without merging different job IDs',()=>
   assert.notEqual(normalizeUrl('https://www.indeed.com/viewjob?jk=job-a','https://www.indeed.com'),
     normalizeUrl('https://www.indeed.com/viewjob?jk=job-b','https://www.indeed.com'),
     'unique Indeed job identifiers must be preserved');
+});
+
+
+test('observed aggregate search results are rejected while individual WWR posts are retained',()=>{
+ for(const url of ['https://www.remoteusd.com/jobs/python-ai-jobs','https://www.turing.com/jobs/remote-python-llm-trainer-jobs','https://www.remoterocketship.com/us/jobs/llm-engineer/','https://example.com/careers/search-results/engineering'])assert.equal(isJobUrl(url,'companycareers'),false,url);
+ assert.equal(isJobUrl('https://weworkremotely.com/remote-jobs/example-junior-software-engineer','weworkremotely'),true);
+ assert.equal(isJobUrl('https://weworkremotely.com/remote-jobs/search?term=java','weworkremotely'),false);
+ assert.equal(isJobUrl('https://example.com/careers/software-engineer-1234','companycareers'),true);
+});
+test('rank structured and role-like candidate links before weak labels without dropping them',()=>{
+ const base='https://wellfound.com/jobs';const a=base+'/123-alpha',b=base+'/124-beta',c=base+'/125-gamma';
+ const ranked=rankDiscoveryLinks([{href:a,text:'View'},{href:b,text:'Junior Software Engineer'},{href:c,text:'View'}],[{href:c,text:'Backend Engineer'}],'wellfound',base);
+ assert.deepEqual(ranked.map(x=>x.url),[c,b,a]);assert.equal(ranked[0].anchorText,'Backend Engineer');
 });

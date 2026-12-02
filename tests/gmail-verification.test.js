@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {awaitingReceiptJobs,matchGmailReceipts} from '../src/gmail-verification.js';
+import {awaitingReceiptJobs,matchGmailReceipts,receiptFingerprint} from '../src/gmail-verification.js';
 const urlA='https://example.test/jobs/role-a',urlB='https://example.test/jobs/role-b';
 const timestamp='2026-10-22T17:00:00.000Z';
 function row(url,company='Example Corp',title='Backend Engineer',status='submitted-pending-receipt'){
@@ -89,4 +89,18 @@ test('delayed receipt stays eligible for 30 days but must identify role',()=>{
  const jobs=awaitingReceiptJobs([row(urlA)]);
  const delayed=email({receivedAt:'2026-11-10T17:02:00.000Z'});
  assert.equal(matchGmailReceipts(jobs,[delayed],{now:Date.parse('2026-11-12T00:00:00Z')}).accepted.length,1);
+});
+
+
+test('mirrored mailbox receipt IDs are reserved by RFC message fingerprint',()=>{
+ const jobs=awaitingReceiptJobs([row(urlA),row(urlB,'Example Corp','Data Scientist')]);
+ const first=email({id:'account-a:1',rfcMessageId:'<unique@mailer.example>'});
+ const mirror=email({id:'account-b:2',rfcMessageId:'unique@mailer.example',subject:'Thank you for applying to Example Corp Data Scientist',bodySnippet:'We have received your application for Data Scientist.'});
+ assert.equal(matchGmailReceipts(jobs,[first,mirror],{now}).accepted.length,1);
+ assert.equal(matchGmailReceipts(jobs,[mirror],{now,usedFingerprints:[receiptFingerprint(first)]}).accepted.length,0);
+});
+test('previously matched job remains an ambiguity candidate within the same scan',()=>{
+ const jobs=awaitingReceiptJobs([row(urlA),row(urlB,'Example Corp','Data Scientist')]);
+ const second=email({id:'gmail-124',subject:'Thank you for applying to Example Corp',bodySnippet:'Application received for Backend Engineer and Data Scientist.'});
+ const r=matchGmailReceipts(jobs,[email(),second],{now});assert.equal(r.accepted.length,1);assert.equal(r.ambiguous.length,1);
 });

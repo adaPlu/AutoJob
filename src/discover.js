@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 import { handleSiteAcknowledgements } from './acknowledgements.js';
 import {getPageSessionState} from './session.js';
+import {plausibleRoleTitle} from './eligibility.js';
 const googleSiteSearch = (site, q) =>
   `https://www.google.com/search?q=${encodeURIComponent(`site:${site} ${q}`)}`;
 
@@ -231,7 +232,12 @@ export function isJobUrl(url, source) {
     const host = u.hostname.toLowerCase();
     const haystack = `${u.pathname}${u.search}`;
 
+    if (!['https:','http:'].includes(u.protocol))return false;
     if (def.broadExternal) {
+      // These observed results are aggregator search pages, not individual jobs.
+      if(/(^|\.)(?:remoteusd\.com|remoterocketship\.com)$/i.test(host)&&/^\/(?:us\/)?jobs(?:\/|$)/i.test(u.pathname))return false;
+      if(/(^|\.)turing\.com$/i.test(host)&&/^\/jobs\/[^/]*-jobs\/?$/i.test(u.pathname))return false;
+      if(/\/(?:jobs?|careers?|positions)\/(?:search|search-results|all-jobs|job-search|openings|categories|locations)(?:\/|$)/i.test(u.pathname))return false;
       if (isKnownNoiseHost(host) || /^(?:\/|\/(?:jobs?|careers?|openings|positions)\/?)$/i.test(u.pathname)) return false;
       return def.jobPath.test(haystack) && /\/(?:jobs?|careers?|positions)\/[^/?]{6,}|(?:jobId|job_id|gh_jid|jobReqId|requisition)=/i.test(haystack);
     }
@@ -243,13 +249,26 @@ export function isJobUrl(url, source) {
     if (source==='ziprecruiter' && /^\/co\//i.test(u.pathname)) return false;
     if (source==='remoteok') return /^\/remote-jobs\/[^/?]+-\d+\/?$/i.test(u.pathname);
     if (source==='wellfound') return /^\/jobs\/\d+-[^/]+\/?$/i.test(u.pathname);
-    if (source==='weworkremotely') return /^\/remote-jobs\/[^/?]+\/[^/?]+\/?$/i.test(u.pathname);
+    if (source==='weworkremotely') return /^\/remote-jobs\/[^/?]+\/?$/i.test(u.pathname)&&!/^\/remote-jobs\/(?:search|categories|all|rss)\/?$/i.test(u.pathname);
     if (source==='linkedin') return /^\/jobs\/view\/\d+\/?$/i.test(u.pathname);
     if (source==='glassdoor') return /\/(?:job-listing|partner\/jobListing)\//i.test(u.pathname);
     if (source==='remoteco') return /^\/job\/[^/?]+\/?$/i.test(u.pathname);
     if (source==='jobright') return /^\/jobs\/info\/[a-z0-9-]+\/?$/i.test(u.pathname);
     return def.jobPath ? def.jobPath.test(u.pathname + u.search) : false;
   } catch { return false; }
+}
+
+// Ranking is only a discovery hint, never final eligibility or fit evidence.
+// Keep weak/empty labels as fallbacks rather than discarding low-fit roles.
+export function rankDiscoveryLinks(links,schemaJobs,source,base,config={}){
+ const map=new Map();let order=0;
+ for(const [list,structured] of [[schemaJobs,true],[links,false]])for(const l of list){
+  const url=normalizeUrl(l.href,base);if(!url||!isJobUrl(url,source)||/\/(?:login|signup|people|posts|feed)(?:\/|$)/i.test(url))continue;
+  const text=String(l.text||'').replace(/\s+/g,' ').trim();
+  const score=(structured?4:0)+(plausibleRoleTitle(text,config)?2:0);
+  const old=map.get(url);if(!old||score>old.score)map.set(url,{url,anchorText:text,score,order:old?.order??order++});
+ }
+ return [...map.values()].sort((a,b)=>b.score-a.score||a.order-b.order);
 }
 
 async function driveHandshakeSearch(page, query) {
@@ -364,11 +383,10 @@ export async function discoverFromSource(page, source, query, limit=15, maxPages
       for(const el of els){try{walk(JSON.parse(el.textContent||''));}catch{}}
       return found;
     }).catch(()=>[]);
-    for(const l of [...links,...schemaJobs]){
+    for(const candidate of rankDiscoveryLinks(links,schemaJobs,source,page.url()||current,config)){
       if(signal?.aborted)throw signal.reason;
-      const n=normalizeUrl(l.href,page.url()||current);
-      if(!n||seen.has(n)||!isJobUrl(n,source)||/\/(?:login|signup|people|posts|feed)(?:\/|$)/i.test(n))continue;
-      seen.add(n);out.push({source,query,url:n,anchorText:l.text});
+      if(seen.has(candidate.url))continue;
+      seen.add(candidate.url);out.push({source,query,url:candidate.url,anchorText:candidate.anchorText});
       if(out.length>=limit)break;
     }
     if(out.length>=limit||pageNumber>=maxPages-1)break;

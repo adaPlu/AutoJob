@@ -82,7 +82,7 @@ export async function gmailMessage(accessToken,id,{signal}={}){
   const data=await apiGet(accessToken,url,{signal});
   const headers=Object.fromEntries((data.payload?.headers||[]).map(x=>[x.name.toLowerCase(),x.value]));
   const parts=[];decodeBody(data.payload,parts);
-  return {id:data.id,from:headers.from||'',to:headers.to||'',subject:headers.subject||'',receivedAt:new Date(Number(data.internalDate)).toISOString(),
+  return {id:data.id,from:headers.from||'',to:headers.to||'',subject:headers.subject||'',rfcMessageId:headers['message-id']||'',receivedAt:new Date(Number(data.internalDate)).toISOString(),
     bodySnippet:[data.snippet||'',...parts].join(' ').replace(/\s+/g,' ').slice(0,4000),labels:data.labelIds||[]};
 }
 function openBrowser(url){

@@ -417,3 +417,7 @@ Jobright: dismiss only the identified Orion resume-tip tour, then use the ordina
 ### ATS attachment evidence
 
 Lever upload widgets require the expected filename plus visible upload success, with no processing or failure indicator. SmartRecruiters custom resume dropzones are inspected separately from profile photos, with matching filename, RESUME attachment type and nonempty attachment ID. Custom one-click and preliminary screens remain manual-review items; required privacy checkboxes are not automatically accepted, even when prechecked.
+
+### Discovery and receipt quality
+
+Known aggregate search URLs are rejected, individual We Work Remotely job URLs are accepted, and structured job links and role-like anchor labels receive discovery priority. Weak labels remain eligible for inspection; final job validation and remote-only rules still apply. Gmail scans now allow up to 400 messages per account, look back up to 90 days, and flag scan limits as partial results. The existing 30-day attempt-to-receipt window remains. RFC Message-ID hashes prevent mirrored receipts being counted twice when available. No historical receipt counts are inferred.
