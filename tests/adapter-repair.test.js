@@ -104,3 +104,15 @@ browserTest('SmartRecruiters preliminary screen identifies required privacy cons
  await ctx.route(url,r=>r.fulfill({contentType:'text/html',body:`<oc-screening-questions><h2>Preliminary questions</h2><sr-screening-questions-form></sr-screening-questions-form><spl-checkbox required value="false"><span slot="label-content">You declare that you have read and agree to the privacy notice.</span></spl-checkbox><spl-button type="primary" onclick="window.clicked=true">Submit</spl-button></oc-screening-questions>`}));
  await p.goto(url);const scope=await findApplicationScope(p);assert.ok(scope.preliminary);assert.equal((await smartConsentBlockers(scope.root)).length,1);assert.equal(await p.evaluate(()=>!!window.clicked),false);
 });
+
+
+browserTest('Lever card textarea resolves exact adjacent employer question and fills supported role answer',async ctx=>{
+ const {collectScreeningReview,fillRoleAnswers}=await import('../src/screening-questions.js');const {getRequiredBlockers}=await import('../src/forms.js');const p=await ctx.newPage();const url='https://jobs.lever.co/supermove/11111111-1111-1111-1111-111111111111/apply';
+ await ctx.route(url,r=>r.fulfill({contentType:'text/html',body:`<form><div><div class="application-label full-width textarea"><div class="text">Why Supermove / this position?<span class="required">&#10033;</span></div></div><div class="application-field full-width required-field"><textarea class="card-field-input" name="cards[abc][field0]" required></textarea></div></div></form>`}));
+ await p.goto(url);const root=p.locator('form');assert.ok((await collectScreeningReview(root)).some(q=>q.question==='Why Supermove / this position?'));assert.ok((await getRequiredBlockers(root)).some(x=>x.includes('Why Supermove')));assert.equal(await fillRoleAnswers(root,{company:'Supermove',title:'Software Engineer'},{skills:['JavaScript']},'JavaScript developer'),1);assert.match(await root.locator('textarea').inputValue(),/JavaScript/);
+});
+browserTest('Wellfound prioritizes unique matching employer link rather than profile button',async ctx=>{
+ const p=await ctx.newPage();const url='https://wellfound.com/jobs/4971440-junior-software-engineer';
+ await ctx.route(url,r=>r.fulfill({contentType:'text/html',body:`<h1>Junior Software Engineer at Prachub</h1><button onclick="window.profileClicked=true">Apply</button><a href="https://prachub.com/join-us/junior-software-engineer" onclick="event.preventDefault();window.externalClicked=true">Apply on PracHub</a><a href="https://other.test/junior-software-engineer">Apply on PracHub</a>`}));
+ await p.goto(url);const m=await getMeta(p,'',{},'wellfound');assert.equal(m.company,'Prachub');assert.equal(m.title,'Junior Software Engineer');const result=await clickApplicationEntry(p,[/^apply$/i]);assert.equal(result.externalEmployer,'PracHub');assert.equal(await p.evaluate(()=>!!window.profileClicked),false);assert.equal(await p.evaluate(()=>!!window.externalClicked),true);
+});

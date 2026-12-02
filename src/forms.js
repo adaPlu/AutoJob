@@ -489,7 +489,7 @@ export async function getRequiredBlockers(root,resumePath='') {
     if(!await el.isVisible().catch(()=>false) || !await el.isEnabled().catch(()=>false)) continue;
     const item=await el.evaluate(e=>({tag:e.tagName.toLowerCase(),type:(e.type||'').toLowerCase(),role:e.getAttribute('role')||'',name:e.name||'',value:e.value||'',checked:!!e.checked,
       valid:e.checkValidity?.()??true,validationMessage:e.validationMessage||'',
-      label:[...(e.labels||[])].map(x=>x.textContent.trim()).join(' ')||e.getAttribute('aria-label')||e.name||e.id||'required field',
+      label:[...(e.labels||[])].map(x=>x.textContent.trim()).join(' ')||e.getAttribute('aria-label')||(e.ownerDocument.location.hostname==='jobs.lever.co'&&e.matches('textarea.card-field-input[name^="cards["]')&&e.closest('.application-field')?.previousElementSibling?.matches('.application-label')?e.closest('.application-field').previousElementSibling.querySelector('.text')?.textContent.trim():'')||e.name||e.id||'required field',
       files:e.files?.length||0,selected:e.getAttribute('aria-selected'),
       groupQuestion:(e.closest('fieldset,.application-question,[role="group"],.form-group')?.querySelector('legend,.application-label,.question-title,.question-label')?.textContent||'').replace(/\s+/g,' ').trim().slice(0,150)})).catch(()=>null);
     if(!item || ['hidden','submit','button'].includes(item.type) || ['radiogroup','combobox'].includes(item.role)) continue;

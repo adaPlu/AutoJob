@@ -61,3 +61,6 @@ test('rank structured and role-like candidate links before weak labels without d
  const ranked=rankDiscoveryLinks([{href:a,text:'View'},{href:b,text:'Junior Software Engineer'},{href:c,text:'View'}],[{href:c,text:'Backend Engineer'}],'wellfound',base);
  assert.deepEqual(ranked.map(x=>x.url),[c,b,a]);assert.equal(ranked[0].anchorText,'Backend Engineer');
 });
+
+
+test('latest non-job navigation paths are excluded before inspection',()=>{assert.equal(isJobUrl('https://weworkremotely.com/remote-jobs/find-your-plan','weworkremotely'),false);assert.equal(isJobUrl('https://www.dice.com/jobs/q-ai-engineer-l-remote-jobs','companycareers'),false);});
