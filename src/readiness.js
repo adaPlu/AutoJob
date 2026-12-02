@@ -9,7 +9,7 @@ import {normalizeUrl} from './discover.js';
 import {readAnswers,saveAnswer,matchingAnswer,manualOnlyQuestion} from './answer-bank.js';
 import {findApplicationScope,answerForQuestion} from './forms.js';
 import {collectScreeningReview} from './screening-questions.js';
-import {foreignLocationRestriction} from './eligibility.js';
+import {foreignLocationRestriction,usRemoteLocation} from './eligibility.js';
 import {loadGmailOAuthClient,listGmailAccounts,authorizedToken,apiGet} from './gmail-client.js';
 
 const json=(file,fallback)=>{if(!fs.existsSync(file))return fallback;return JSON.parse(fs.readFileSync(file,'utf8'));};
@@ -205,6 +205,7 @@ export async function runReadiness({root,config,profile,ask=defaultAsk,logger=co
  logger.log('Readiness report: outbox/readiness-report.json. '+q.jobs.length+' recent unresolved operator-review jobs; '+q.technical.length+' technical issues (not questions).');
  report.questionsAsked=0;report.answersSaved=0;report.questionsReused=0;
  for(const [i,job] of q.jobs.entries()){
+  if(config.usOnly===true&&usRemoteLocation(job.title,'').status==='foreign'){report.heldUrls.push(job.url);report.decisions.push({url:job.url,decision:'AUTO-HOLD',reason:'foreign-location-title'});writeReadinessReport(root,report);continue;}
   let questions=job.questions||[];
   const legal=/legal acknowledgement|consent/i.test(job.blocker||'');
   const fieldBlocker=/required fields|before submit:|unanswered|truthful answers/i.test(job.blocker||'');

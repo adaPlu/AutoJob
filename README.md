@@ -421,3 +421,7 @@ Lever upload widgets require the expected filename plus visible upload success, 
 ### Discovery and receipt quality
 
 Known aggregate search URLs are rejected, individual We Work Remotely job URLs are accepted, and structured job links and role-like anchor labels receive discovery priority. Weak labels remain eligible for inspection; final job validation and remote-only rules still apply. Gmail scans now allow up to 400 messages per account, look back up to 90 days, and flag scan limits as partial results. The existing 30-day attempt-to-receipt window remains. RFC Message-ID hashes prevent mirrored receipts being counted twice when available. No historical receipt counts are inferred.
+
+### US-only remote eligibility
+
+Set `usOnly: true` to require evidence that a remote role permits workers in the United States before any application action. Explicit foreign-only locations and unknown worker eligibility are skipped. Worldwide and North America roles remain eligible unless the United States is excluded. Foreign headquarters alone are not disqualifying. Structured applicant location requirements, feed regions, explicit location headings and residency requirements inform this check; ambiguous locations are not assumed US eligible.

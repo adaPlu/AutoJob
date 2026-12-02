@@ -2,7 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { hashJob, updateLedger } from './submission-ledger.js';
-import { plausibleRoleTitle, postingRemoteStatus, foreignLocationRestriction } from './eligibility.js';
+import { plausibleRoleTitle, postingRemoteStatus, foreignLocationRestriction, usRemoteLocation } from './eligibility.js';
 import { isJobUrl, fitScore as computeFitScore } from './discover.js';
 import {applicationGate} from './session.js';
 import { findApplicationScope, fillApplicationScope, inspectApplicationResume, getRequiredBlockers, getLegalConsentBlockers, smartConsentBlockers, formFingerprint, getAction, isAccountProfilePage, isProfileRedirect } from './forms.js';
@@ -58,7 +58,8 @@ export async function getMeta(page,text='',config={},source=''){
    const data=await frame.evaluate(()=>{
     const visible=e=>e.getClientRects().length>0&&getComputedStyle(e).visibility!=='hidden'&&getComputedStyle(e).display!=='none';
     const postings=[];
-    const walk=x=>{if(!x||typeof x!=='object')return;if(Array.isArray(x)){x.forEach(walk);return;}if([].concat(x['@type']||[]).includes('JobPosting'))postings.push({title:x.title,company:x.hiringOrganization?.name});if(x['@graph'])walk(x['@graph']);};
+    const names=x=>[].concat(x||[]).flatMap(v=>typeof v==='string'?[v]:v&&typeof v==='object'?[v.address?.addressCountry?.name||v.address?.addressCountry||v.addressCountry?.name||v.addressCountry||v.name||''].filter(y=>typeof y==='string'&&y):[]);
+    const walk=x=>{if(!x||typeof x!=='object')return;if(Array.isArray(x)){x.forEach(walk);return;}if([].concat(x['@type']||[]).includes('JobPosting'))postings.push({title:x.title,company:x.hiringOrganization?.name,applicantLocations:names(x.applicantLocationRequirements),jobLocations:names(x.jobLocation)});if(x['@graph'])walk(x['@graph']);};
     for(const e of document.querySelectorAll('script[type="application/ld+json"]')){try{walk(JSON.parse(e.textContent));}catch{}}
     return {titleTag:document.title,h1:[...document.querySelectorAll('h1')].filter(visible).map(e=>e.innerText.trim()).filter(Boolean),atsHeadings:[...document.querySelectorAll('.posting-headline h2,.posting-headline h1,.ashby-job-posting-heading,[data-testid=job-title],h1.app-title')].filter(visible).map(e=>e.innerText.trim()).filter(Boolean),postings,bodyText:(document.body?.innerText||'').slice(0,24000),og:document.querySelector('meta[property="og:site_name"]')?.content||''};
    }).catch(()=>null);
@@ -75,7 +76,7 @@ export async function getMeta(page,text='',config={},source=''){
    const wellfound=/^https:\/\/(?:www\.)?wellfound\.com\/jobs\/\d+-/i.test(frame.url())&&title?title.match(/^(.+?) at (.+)$/i):null;
    const company=structured?.company||companyFromAtsUrl(frame.url())||jobrightCompany||wellfound?.[2]||og||text.match(/(?:^|\n)\s*(?:company|organization|employer)\s*:\s*([^\n]{2,80})/im)?.[1]?.trim()||'';
    if(!best)best={title:(data.h1[0]||data.titleTag.split('|')[0].trim()||'Unknown role').slice(0,160),company:String(company).slice(0,120),validated:false};
-   if(title&&unique.length<=1)return {title:(wellfound?.[1]||title).slice(0,160),company:String(company).slice(0,120),validated:true,frame};
+   if(title&&unique.length<=1)return {title:(wellfound?.[1]||title).slice(0,160),company:String(company).slice(0,120),validated:true,frame,applicantLocations:structured?.applicantLocations||[],jobLocations:structured?.jobLocations||[]};
   }
   // Do not wait on a page already showing an explicit login/challenge.
   if(await applicationGate(page))break;
@@ -383,6 +384,7 @@ export async function processJob({context,job,config,profile,resumePath,outboxDi
     result.fit_score=computeFitScore(`${meta.title} ${original.slice(0,14000)}`,config);
     if(shouldSkipLowFit(result.fit_score,config)) {result.status='skipped-low-fit';result.blocker=`Actual posting score ${result.fit_score} below minimum ${config.minFitScore}`;return result;}
     if (config.strictRemote && !looksRemoteEnough(original)) {result.status='skipped-not-clearly-remote';return result;}
+    if(config.usOnly===true){const geo=usRemoteLocation(result.title,original,{region:job.region,applicantLocations:meta.applicantLocations,jobLocations:meta.jobLocations});if(geo.status!=='eligible'){result.status='skipped-not-clearly-remote';result.blocker=geo.status==='foreign'?'Foreign worker-location restriction: '+geo.reason:'US remote worker eligibility not established; no application attempted.';return result;}}
     const foreign=foreignLocationRestriction(result.title,original,profile);
     if(config.strictRemote&&foreign){result.status='skipped-not-clearly-remote';result.blocker='Explicit foreign location restriction: '+foreign;return result;}
     if (await isAlreadyApplied(basePage)) {result.status='already-applied';result.verification_evidence='Posting already indicated applied before this run';return result;}
@@ -455,6 +457,7 @@ export async function processJob({context,job,config,profile,resumePath,outboxDi
       if (!page || page.isClosed()) {result.status='needs-review';result.blocker='Application window closed';return result;}
       await clearNotices(page);
       const text=await pageText(page);
+      if(config.usOnly===true){const geo=usRemoteLocation(result.title,text);if(geo.status==='foreign'){result.status='skipped-not-clearly-remote';result.blocker='Employer form restricts worker location: '+geo.reason;return result;}}
       const foreign=foreignLocationRestriction(result.title,text,profile);
       if(config.strictRemote&&foreign){result.status='skipped-not-clearly-remote';result.blocker='Employer form requires location in '+foreign;return result;}
       const gate=await applicationGate(page);
