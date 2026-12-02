@@ -5,7 +5,7 @@ import { hashJob, updateLedger } from './submission-ledger.js';
 import { plausibleRoleTitle, postingRemoteStatus, foreignLocationRestriction } from './eligibility.js';
 import { isJobUrl, fitScore as computeFitScore } from './discover.js';
 import {applicationGate} from './session.js';
-import { findApplicationScope, fillApplicationScope, inspectApplicationResume, getRequiredBlockers, getLegalConsentBlockers, formFingerprint, getAction, isAccountProfilePage, isProfileRedirect } from './forms.js';
+import { findApplicationScope, fillApplicationScope, inspectApplicationResume, getRequiredBlockers, getLegalConsentBlockers, smartConsentBlockers, formFingerprint, getAction, isAccountProfilePage, isProfileRedirect } from './forms.js';
 import { trySimplifyAutofill, trySimplifyStartApplicationOnPages, simplifySettings } from './simplify-copilot.js';
 import { handleSiteAcknowledgements } from './acknowledgements.js';
 import {readAnswers} from './answer-bank.js';
@@ -423,6 +423,14 @@ export async function processJob({context,job,config,profile,resumePath,outboxDi
     for (let step=0; step<maxSteps; step++) {
       checkActive();progress(`application-step-${step+1}`);
       if(form?.profileBased){result.status='needs-review';result.blocker='Wellfound profile-based application dialog recognized; verify attached profile/resume and answer employer question manually. No submission attempted.';markApplicationStarted();await saveReviewQuestions(form.root);return result;}
+      if(form?.preliminary||form?.smartCustom){
+        const consent=await smartConsentBlockers(form.root);
+        const attachment=form.smartCustom?await inspectApplicationResume(form.root,resumePath):null;
+        if(attachment?.resumeInfo.verified){result.resume_upload_verified='yes';result.resume_used=attachment.resumeInfo.filename;}
+        result.status='needs-review';result.blocker=consent.length?'Legal acknowledgement needs your review before advancing: '+consent.join('; '):form.preliminary?'SmartRecruiters preliminary screening questions require manual review (custom controls); no further clicks.':'SmartRecruiters custom application needs manual validation of profile, city, consent and resume.';
+        if(attachment&&!attachment.resumeInfo.verified)result.blocker+='; Exact configured resume not verified in employer dropzone.';
+        markApplicationStarted();return result;
+      }
       await startSimplifyAcrossPages();
       const page=activePage(pages,basePage);
       if (!page || page.isClosed()) {result.status='needs-review';result.blocker='Application window closed';return result;}
@@ -441,6 +449,9 @@ export async function processJob({context,job,config,profile,resumePath,outboxDi
       }
       if(form.profileBased){result.status='needs-review';result.blocker='Wellfound profile-based application dialog recognized; verify attached profile/resume and answer employer question manually. No submission attempted.';markApplicationStarted();await saveReviewQuestions(form.root);return result;}
 
+      if(form.preliminary||form.smartCustom){const consent=await smartConsentBlockers(form.root);if(consent.length||form.preliminary){result.status='needs-review';result.blocker=consent.length?'Legal acknowledgement needs your review before advancing: '+consent.join('; '):'SmartRecruiters preliminary screening questions require manual review (custom controls); no further clicks.';markApplicationStarted();return result;}
+        // Custom one-click controls are not fully validated yet. Do not allow a final click.
+        result.status='needs-review';result.blocker='SmartRecruiters custom application needs manual validation of profile, city, consent and resume.';markApplicationStarted();return result;}
       const before=await getRequiredBlockers(form.root,resumePath);
       if(await stopAtProfile(page,form))return result;
       // Ask the installed Simplify Copilot in-page panel to fill FIRST.

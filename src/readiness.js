@@ -15,7 +15,7 @@ import {loadGmailOAuthClient,listGmailAccounts,authorizedToken,apiGet} from './g
 const json=(file,fallback)=>{if(!fs.existsSync(file))return fallback;return JSON.parse(fs.readFileSync(file,'utf8'));};
 const key=url=>normalizeUrl(url,url)||url;
 const norm=s=>String(s??'').toLowerCase().replace(/[^a-z0-9]+/g,' ').trim();
-const manual=/profile-based application dialog|preliminary screening questions|required fields|before submit:|legal acknowledgement|consent|unanswered|truthful answers|authentication-required|login required|human verification|captcha|resume upload not verified/i;
+const manual=/custom application needs manual validation|profile-based application dialog|preliminary screening questions|required fields|before submit:|legal acknowledgement|consent|unanswered|truthful answers|authentication-required|login required|human verification|captcha|resume upload not verified/i;
 const protectedQuestion=/consent|agree|attest|certif|signature|gender|race|ethnic|veteran|disab|religio|age range|birth|criminal|security clearance|background check/i;
 export function buildReadinessQueue(root,config,profile){
  const log=path.join(root,'data','application-log.csv');

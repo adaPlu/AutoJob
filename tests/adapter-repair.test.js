@@ -79,3 +79,28 @@ browserTest('iCIMS corporate contact form never counts as job application; exact
  await p.goto(url);assert.equal(await findApplicationScope(p),null);
  const f=p.frames().find(x=>x.url().includes('in_iframe'));await f.locator('body').evaluate(e=>e.innerHTML='<form id="application-form"><input name="first_name"><input name="last_name"><input name="email"><button>Submit Application</button></form>');const scope=await findApplicationScope(p);assert.equal(scope.frame,f);
 });
+
+
+browserTest('Lever upload evidence requires exact filename and visible success, rejects parser failure and working state',async ctx=>{
+ const {inspectApplicationResume}=await import('../src/forms.js');const p=await ctx.newPage();const url='https://jobs.lever.co/example/11111111-1111-1111-1111-111111111111/apply';
+ await ctx.route(url,r=>r.fulfill({contentType:'text/html',body:`<form><div class="application-field"><a class="visible-resume-upload has-file"><span class="filename">old.pdf</span><input type="file" id="resume-upload-input" name="resume"></a><span class="resume-upload-failure">Couldn't auto-read resume.</span><span class="resume-upload-working" style="display:none">Analyzing resume...</span><span class="resume-upload-success" style="display:none">Success!</span></div></form>`}));
+ await p.goto(url);const form=p.locator('form');const proof=async()=> (await inspectApplicationResume(form,'expected.pdf')).resumeInfo;
+ assert.equal((await proof()).verified,false);await p.locator('.filename').evaluate(e=>e.textContent='expected.pdf');assert.equal((await proof()).verified,false);
+ await p.locator('.resume-upload-failure').evaluate(e=>e.style.display='none');await p.locator('.resume-upload-working').evaluate(e=>e.style.display='inline');assert.equal((await proof()).verified,false);
+ await p.locator('.resume-upload-working').evaluate(e=>e.style.display='none');await p.locator('.resume-upload-success').evaluate(e=>e.style.display='inline');assert.equal((await proof()).verified,true);
+ await p.locator('.filename').evaluate(e=>e.textContent='other.pdf');assert.equal((await proof()).verified,false);
+});
+browserTest('SmartRecruiters custom scope verifies only exact uploaded resume attachment and holds consent even when checked',async ctx=>{
+ const {findApplicationScope,inspectApplicationResume,smartConsentBlockers}=await import('../src/forms.js');const p=await ctx.newPage();const url='https://jobs.smartrecruiters.com/oneclick-ui/company/fixture/publication/123';
+ await ctx.route(url,r=>r.fulfill({contentType:'text/html',body:`<h1>Software Engineer</h1><oc-oneclick-form><input type="file" aria-label="Upload profile image" accept="image/*"><oc-resume-upload><spl-dropzone data-test="resume-upload" files='[{"fileName":"other.pdf","attachmentType":"RESUME","fileId":"abc"}]'><div>Resume</div></spl-dropzone></oc-resume-upload><spl-checkbox required value="true"><span slot="label-content">Read and agree to the privacy notice.</span></spl-checkbox><button>Submit</button></oc-oneclick-form>`}));
+ await p.goto(url);const scope=await findApplicationScope(p);assert.ok(scope.smartCustom);const proof=async()=> (await inspectApplicationResume(scope.root,'expected.pdf')).resumeInfo;
+ assert.equal((await proof()).hasFileInput,true);assert.equal((await proof()).verified,false);const widget=scope.root.locator('spl-dropzone');
+ await widget.evaluate(e=>e.setAttribute('files',JSON.stringify([{fileName:'expected.pdf',attachmentType:'RESUME',fileId:''}])));assert.equal((await proof()).verified,false);
+ await widget.evaluate(e=>e.setAttribute('files',JSON.stringify([{fileName:'expected.pdf',attachmentType:'RESUME',fileId:'abc'}])));assert.equal((await proof()).verified,true);await widget.evaluate(e=>e.setAttribute('aria-busy','true'));assert.equal((await proof()).verified,false);
+ assert.deepEqual(await smartConsentBlockers(scope.root),['Read and agree to the privacy notice.']);
+});
+browserTest('SmartRecruiters preliminary screen identifies required privacy consent without clicking submit',async ctx=>{
+ const {findApplicationScope,smartConsentBlockers}=await import('../src/forms.js');const p=await ctx.newPage();const url='https://jobs.smartrecruiters.com/oneclick-ui/company/fixture/publication/123';
+ await ctx.route(url,r=>r.fulfill({contentType:'text/html',body:`<oc-screening-questions><h2>Preliminary questions</h2><sr-screening-questions-form></sr-screening-questions-form><spl-checkbox required value="false"><span slot="label-content">You declare that you have read and agree to the privacy notice.</span></spl-checkbox><spl-button type="primary" onclick="window.clicked=true">Submit</spl-button></oc-screening-questions>`}));
+ await p.goto(url);const scope=await findApplicationScope(p);assert.ok(scope.preliminary);assert.equal((await smartConsentBlockers(scope.root)).length,1);assert.equal(await p.evaluate(()=>!!window.clicked),false);
+});

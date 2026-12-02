@@ -86,6 +86,12 @@ export async function findApplicationScope(page) {
       const modal=frame.locator('[role="dialog"].ReactModal__Content--after-open').filter({has:frame.getByRole('button',{name:'Send application',exact:true})});
       if(await modal.count()===1&&await modal.isVisible().catch(()=>false)&&await modal.locator('h3').count()===1&&await modal.locator('h4').count()>=1&&await modal.locator('textarea[name="userNote"],textarea[name^="customQuestionAnswers["]').count()>=1)return {root:modal,frame,score:1000,profileBased:true};
     }
+    if(/^https:\/\/(?:[\w-]+\.)?smartrecruiters\.com\/oneclick-ui\//i.test(frame.url())){
+      const preliminary=frame.locator('oc-screening-questions');
+      if(await preliminary.count()===1&&await preliminary.isVisible().catch(()=>false)&&await preliminary.locator('sr-screening-questions-form').count()===1)return {root:preliminary,frame,score:1000,preliminary:true};
+      const root=frame.locator('oc-oneclick-form');
+      if(await root.count()===1&&await root.isVisible().catch(()=>false)&&await root.locator('oc-resume-upload spl-dropzone[data-test="resume-upload"]').count()===1)return {root,frame,score:1000,smartCustom:true};
+    }
     const candidates=frame.locator(SCOPES);
     const n=Math.min(40,await candidates.count().catch(()=>0));
     for(let i=0;i<n;i++) {
@@ -317,12 +323,47 @@ async function ashbyResumeAttached(el,filename){
     return !!item && item.getClientRects().length>0 && item.textContent.trim()===name;
   },filename).catch(()=>false);
 }
+// Lever's observed upload control has independent success/failure/working
+// indicators. A filename or a native File by itself is not a successful upload.
+async function leverResumeAttached(el,filename){
+ return el.evaluate((e,name)=>{
+  if(e.ownerDocument.location.hostname!=='jobs.lever.co'||e.id!=='resume-upload-input')return false;
+  const field=e.closest('.application-field'),link=e.closest('a.visible-resume-upload');
+  if(!field||!link||!link.classList.contains('has-file'))return false;
+  const visible=x=>!!x&&x.getClientRects().length>0&&getComputedStyle(x).visibility!=='hidden'&&getComputedStyle(x).display!=='none';
+  const label=link.querySelector('.filename');
+  return visible(label)&&label.textContent.trim()===name&&visible(field.querySelector('.resume-upload-success'))&&!visible(field.querySelector('.resume-upload-working'))&&!visible(field.querySelector('.resume-upload-failure'));
+ },filename).catch(()=>false);
+}
+
+// SmartRecruiters uses a custom resume dropzone, distinct from profile photo.
+// Inspect only the employer's named resume widget and completed attachment list.
+async function smartResumeWidget(root){
+ const widget=root.locator('oc-resume-upload spl-dropzone[data-test="resume-upload"]');
+ if(await widget.count().catch(()=>0)!==1||!await widget.isVisible().catch(()=>false))return null;
+ const correct=await widget.evaluate(e=>/(^|\.)smartrecruiters\.com$/i.test(e.ownerDocument.location.hostname)&&/\/oneclick-ui\//i.test(e.ownerDocument.location.pathname)).catch(()=>false);
+ return correct?widget:null;
+}
+async function smartResumeAttached(widget,filename){
+ if(!widget||!filename)return false;
+ return widget.evaluate((e,name)=>{
+  if(e.getAttribute('aria-busy')==='true'||e.hasAttribute('uploading')||e.classList.contains('ng-pending'))return false;
+  let files;try{files=JSON.parse(e.getAttribute('files')||'[]');}catch{return false;}
+  return Array.isArray(files)&&files.length===1&&files[0].fileName===name&&files[0].attachmentType==='RESUME'&&typeof files[0].fileId==='string'&&files[0].fileId.trim().length>0;
+ },filename).catch(()=>false);
+}
+async function waitSmartResume(widget,filename,waitForUpload=false){
+ const until=Date.now()+(waitForUpload?12000:0);
+ do{if(await smartResumeAttached(widget,filename))return true;if(Date.now()>=until)return false;await new Promise(r=>setTimeout(r,350));}while(true);
+}
+
 async function verifyResumeInput(el,filename,{waitForUpload=false}={}){
   const ashby=await el.evaluate(e=>e.ownerDocument.location.hostname==='jobs.ashbyhq.com'&&e.id==='_systemfield_resume').catch(()=>false);
-  if(!ashby)return el.evaluate((e,name)=>[...(e.files||[])].some(f=>f.name===name),filename).catch(()=>false);
+  const lever=await el.evaluate(e=>e.ownerDocument.location.hostname==='jobs.lever.co'&&e.id==='resume-upload-input'&&!!e.closest('a.visible-resume-upload')).catch(()=>false);
+  if(!ashby&&!lever)return el.evaluate((e,name)=>[...(e.files||[])].some(f=>f.name===name),filename).catch(()=>false);
   const until=Date.now()+(waitForUpload?12000:0);
   do{
-    if(await ashbyResumeAttached(el,filename))return true;
+    if(await (ashby?ashbyResumeAttached(el,filename):leverResumeAttached(el,filename)))return true;
     if(Date.now()>=until)break;
     await new Promise(resolve=>setTimeout(resolve,350));
   }while(true);
@@ -379,6 +420,19 @@ export async function fillApplicationScope({root,profile,config,resumePath}) {
     const value=answerForQuestion(info.desc,'combobox',profile,config);
     if(value && await chooseCustomCombobox(el,value,root)) fills++;
   }
+  const smart=await smartResumeWidget(root);
+  if(smart){
+    const basename=resumePath?path.basename(resumePath):'';
+    let verified=await waitSmartResume(smart,basename,false);
+    if(!verified&&resumePath&&fs.existsSync(resumePath)){
+      const input=smart.locator('input[type="file"]');
+      const empty=await smart.evaluate(e=>{try{return JSON.parse(e.getAttribute('files')||'[]').length===0;}catch{return false;}}).catch(()=>false);
+      if(empty&&await input.count().catch(()=>0)===1){
+        try{await input.setInputFiles(resumePath,{timeout:6500});verified=await waitSmartResume(smart,basename,true);if(verified)fills++;}catch{}
+      }
+    }
+    return {fills,resumeInfo:{hasFileInput:true,verified,filename:verified?basename:''}};
+  }
   const resumeFields=await resumeInputs(root);
   if(resumePath && fs.existsSync(resumePath)) {
     for(const item of resumeFields.suitable) {
@@ -414,6 +468,13 @@ export async function getLegalConsentBlockers(root) {
     return String(label).replace(/\s+/g,' ').trim().slice(0,180);
   })).catch(()=>[]);
   return [...new Set(labels.filter(label=>LEGAL_CONSENT_LABEL.test(label)))].slice(0,8);
+}
+
+export async function smartConsentBlockers(root){
+ return root.locator('spl-checkbox[required]').evaluateAll(els=>els.filter(e=>/(^|\.)smartrecruiters\.com$/i.test(e.ownerDocument.location.hostname)&&e.getClientRects().length>0).map(e=>{
+  const label=e.querySelector('[slot="label-content"]')?.textContent||e.textContent||'';
+  return label.replace(/\s+/g,' ').trim().slice(0,200)||'Required SmartRecruiters checkbox (manual review)';
+ })).catch(()=>[]);
 }
 
 // Respect native validity, explicit required indicators and server-returned errors.
@@ -499,6 +560,8 @@ export async function getAction(root, patterns) {
 // Read-only inspection for users who explicitly disable native autofill fallback.
 export async function inspectApplicationResume(root,resumePath,{waitForUpload=false}={}) {
   const base=resumePath?path.basename(resumePath):'';
+  const smart=await smartResumeWidget(root);
+  if(smart){const verified=await waitSmartResume(smart,base,waitForUpload);return {fills:0,resumeInfo:{hasFileInput:true,verified,filename:verified?base:''}};}
   const inputs=await resumeInputs(root);
   let verified=false;
   if(base)for(const item of inputs.suitable){
