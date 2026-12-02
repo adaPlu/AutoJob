@@ -375,7 +375,7 @@ try {
   if(config.gmailVerification?.enabled!==false && !dryRun){
     try{
       const check=await runWithWatchdog({label:'Gmail receipt check',timeoutMs:watchdogMs,
-        task:({signal})=>verifyGmailReceipts({root,signal,maxMessages:Math.max(1,Math.min(500,Number(config.gmailVerification?.maxMessagesPerAccount)||200))})});
+        task:({signal})=>verifyGmailReceipts({root,signal,maxMessages:Math.max(1,Math.min(500,Number(config.gmailVerification?.maxMessagesPerAccount)||400))})});
       gmailSummary=check.timedOut?{status:'check-timeout',errors:['Gmail check exceeded the five-minute timeout']}:
         check.error?{status:'check-error',errors:[check.error.message||String(check.error)]}:check.value;
     }catch(error){gmailSummary={status:'check-error',errors:[String(error.message||error)]};}

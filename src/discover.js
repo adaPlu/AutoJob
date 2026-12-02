@@ -234,6 +234,7 @@ export function isJobUrl(url, source) {
 
     if (!['https:','http:'].includes(u.protocol))return false;
     if (def.broadExternal) {
+      if(/(^|\.)dice\.com$/i.test(host)&&!/^\/job-detail\//i.test(u.pathname))return false;
       // These observed results are aggregator search pages, not individual jobs.
       if(/(^|\.)(?:remoteusd\.com|remoterocketship\.com)$/i.test(host)&&/^\/(?:us\/)?jobs(?:\/|$)/i.test(u.pathname))return false;
       if(/(^|\.)turing\.com$/i.test(host)&&/^\/jobs\/[^/]*-jobs\/?$/i.test(u.pathname))return false;
@@ -249,7 +250,7 @@ export function isJobUrl(url, source) {
     if (source==='ziprecruiter' && /^\/co\//i.test(u.pathname)) return false;
     if (source==='remoteok') return /^\/remote-jobs\/[^/?]+-\d+\/?$/i.test(u.pathname);
     if (source==='wellfound') return /^\/jobs\/\d+-[^/]+\/?$/i.test(u.pathname);
-    if (source==='weworkremotely') return /^\/remote-jobs\/[^/?]+\/?$/i.test(u.pathname)&&!/^\/remote-jobs\/(?:search|categories|all|rss)\/?$/i.test(u.pathname);
+    if (source==='weworkremotely') return /^\/remote-jobs\/[^/?]+\/?$/i.test(u.pathname)&&!/^\/remote-jobs\/(?:search|categories|all|rss|find-your-plan|post-a-job|pricing|hire)\/?$/i.test(u.pathname);
     if (source==='linkedin') return /^\/jobs\/view\/\d+\/?$/i.test(u.pathname);
     if (source==='glassdoor') return /\/(?:job-listing|partner\/jobListing)\//i.test(u.pathname);
     if (source==='remoteco') return /^\/job\/[^/?]+\/?$/i.test(u.pathname);

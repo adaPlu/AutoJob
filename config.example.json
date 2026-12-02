@@ -147,6 +147,6 @@
   "itemInactivityTimeoutMs": 300000,
   "gmailVerification": {
     "enabled": true,
-    "maxMessagesPerAccount": 200
+    "maxMessagesPerAccount": 400
   }
 }

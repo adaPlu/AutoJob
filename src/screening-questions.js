@@ -165,7 +165,10 @@ const textFields='input[required]:not([type]):not([role="combobox"]),input[requi
 async function textFieldInfo(el){
  return el.evaluate(e=>{
   const label=[...(e.labels||[])].map(l=>l.textContent||'').join(' ')||e.getAttribute('aria-label')||String(e.getAttribute('aria-labelledby')||'').split(/\s+/).map(id=>e.ownerDocument.getElementById(id)?.textContent||'').join(' ');
-  return {question:label.replace(/\s+/g,' ').trim(),type:e.tagName==='TEXTAREA'?'textarea':e.type==='number'?'number':'text',options:[],required:true,answered:!!String(e.value||'').trim(),readOnly:e.readOnly};
+  const wrapper=e.ownerDocument.location.hostname==='jobs.lever.co'&&e.matches('textarea.card-field-input[name^="cards["]')?e.closest('.application-field'):null;
+   const preceding=wrapper?.previousElementSibling;
+   const exactLabel=preceding?.matches('.application-label')&&wrapper.querySelectorAll('textarea.card-field-input').length===1?preceding.querySelector('.text')?.textContent||'':'';
+   return {question:(label||exactLabel).replace(/\s+/g,' ').trim().replace(/[\u2731\u2733*]+\s*$/,'').trim(),type:e.tagName==='TEXTAREA'?'textarea':e.type==='number'?'number':'text',options:[],required:true,answered:!!String(e.value||'').trim(),readOnly:e.readOnly};
  }).catch(()=>null);
 }
 export async function collectScreeningReview(root){
@@ -259,7 +262,7 @@ export async function fillStoredScreening(root,job,records){
 export function draftRoleAnswer(question,job,profile,postingText){
  if(manualOnlyQuestion(question)||restricted.test(question)||/\b(?:years|salary|compensation|experience with|authorization|visa|sponsor|relocat|availability|start date|security|real applicant|backward|word count|characters|specific example|describe a time)\b/i.test(question))return '';
  const cleanQuestion=question.trim().replace(/[?*]+$/,'').trim();
- const whyEmployer=!!job.company&&norm(cleanQuestion)===norm('Why '+job.company);
+ const whyEmployer=!!job.company&&[norm('Why '+job.company),norm('Why '+job.company+' / this position'),norm('Why '+job.company+' / this role')].includes(norm(cleanQuestion));
  if(!whyEmployer&&!/^(?:what makes you (?:a )?(?:good|great|strong) fit|why (?:are you interested|do you want to (?:work|join)|this (?:role|position|company))|what excites you (?:most )?about (?:this |the )?(?:role|opportunity|position))/i.test(cleanQuestion))return '';
  const skills=(Array.isArray(profile.skills)?profile.skills:[]).filter(x=>typeof x==='string'&&x.trim().length>=2&&x.length<=60);
  const text=String(postingText||'').toLowerCase();

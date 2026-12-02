@@ -72,9 +72,10 @@ export async function getMeta(page,text='',config={},source=''){
    const og=/^(?:lever|greenhouse|ashby|workable|smartrecruiters|job portal)$/i.test(data.og)?'':data.og;
    const jobrightTitle=/^https:\/\/(?:www\.)?jobright\.ai\/jobs\/info\//i.test(frame.url())?data.titleTag.match(/^(.+?) @ (.+?) \| Jobright\.ai$/i):null;
    const jobrightCompany=jobrightTitle&&title&&jobrightTitle[1].trim().toLowerCase()===title.trim().toLowerCase()?jobrightTitle[2].trim():'';
-   const company=structured?.company||companyFromAtsUrl(frame.url())||jobrightCompany||og||text.match(/(?:^|\n)\s*(?:company|organization|employer)\s*:\s*([^\n]{2,80})/im)?.[1]?.trim()||'';
+   const wellfound=/^https:\/\/(?:www\.)?wellfound\.com\/jobs\/\d+-/i.test(frame.url())&&title?title.match(/^(.+?) at (.+)$/i):null;
+   const company=structured?.company||companyFromAtsUrl(frame.url())||jobrightCompany||wellfound?.[2]||og||text.match(/(?:^|\n)\s*(?:company|organization|employer)\s*:\s*([^\n]{2,80})/im)?.[1]?.trim()||'';
    if(!best)best={title:(data.h1[0]||data.titleTag.split('|')[0].trim()||'Unknown role').slice(0,160),company:String(company).slice(0,120),validated:false};
-   if(title&&unique.length<=1)return {title:title.slice(0,160),company:String(company).slice(0,120),validated:true,frame};
+   if(title&&unique.length<=1)return {title:(wellfound?.[1]||title).slice(0,160),company:String(company).slice(0,120),validated:true,frame};
   }
   // Do not wait on a page already showing an explicit login/challenge.
   if(await applicationGate(page))break;
@@ -106,6 +107,17 @@ export async function clickApplicationEntry(page,patterns,seen=new Set()){
     const gate=section.locator('button#jv-open-apply-auth');
     if(await gate.isVisible().catch(()=>false))return {clicked:false,label:'Jobicy registration required',gate:'authentication-required'};
     controls.push(section.getByRole('link',{name:/^apply now(?:\s*[^\w\s])*$/i}),section.getByRole('button',{name:/^apply now(?:\s*[^\w\s])*$/i}));
+   }
+   if(/^https:\/\/(?:www\.)?wellfound\.com\/jobs\/\d+-/i.test(url)){
+    const slug=new URL(url).pathname.replace(/^\/jobs\/\d+-/,'').replace(/\/$/,'');
+    const links=frame.getByRole('link',{name:/^Apply on [\w .&'-]{2,70}$/i});const destinations=new Map();
+    for(let i=0,n=Math.min(12,await links.count().catch(()=>0));i<n;i++){
+     const loc=links.nth(i);if(!await loc.isVisible().catch(()=>false))continue;
+     try{const u=new URL(await loc.getAttribute('href'),url);const employer=(await loc.innerText()).replace(/^Apply on /i,'').trim();const name=employer.toLowerCase().replace(/[^a-z0-9]/g,'');const host=u.hostname.replace(/^www\./,'').split('.')[0].replace(/[^a-z0-9]/g,'');
+      if(u.protocol==='https:'&&name.length>=3&&host===name&&u.pathname.replace(/\/$/,'').split('/').pop()===slug)destinations.set(u.href,{loc,employer});
+     }catch{}
+    }
+    if(destinations.size===1){const [href,{loc,employer}]=[...destinations][0];const key=url+'|'+href;if(!seen.has(key)){seen.add(key);try{await loc.click({timeout:5000});return {clicked:true,label:'Apply on employer site',externalEmployer:employer,externalUrl:href};}catch(error){return {clicked:true,label:'Apply on employer site',externalEmployer:employer,externalUrl:href,clickError:normalizeEvidence(error.message)};}}}
    }
    if(/^https:\/\/(?:www\.)?jobright\.ai\/jobs\/info\//i.test(url))controls.push(frame.locator('button#apply-now-button-id').filter({hasText:/^\s*apply now\s*$/i}));
    if(/^https:\/\/jobs\.smartrecruiters\.com\//i.test(url))controls.push(frame.locator('a#st-apply[href*="/oneclick-ui/"]').filter({hasText:/^\s*i['?]m interested\s*$/i}));
@@ -414,6 +426,13 @@ export async function processJob({context,job,config,profile,resumePath,outboxDi
       if(await stopAtProfile(landing))return result;
       const landingStatus=await applicationGate(landing);
       if(landingStatus){result.status=landingStatus;result.blocker='Site requires manual sign-in or human verification';return result;}
+      if(apply.externalEmployer){
+        const dest=await getMeta(landing,await pageText(landing),config,'companycareers');
+        const canon=x=>String(x||'').toLowerCase().replace(/[^a-z0-9]/g,'');
+        const destText=await pageText(landing);
+        const verified=new URL(landing.url()).hostname===new URL(apply.externalUrl).hostname&&dest.validated&&canon(dest.title)===canon(result.title)&&canon(apply.externalEmployer)===canon(result.company)&&(!config.strictRemote||(looksRemoteEnough(destText)&&!foreignLocationRestriction(dest.title,destText,profile)));
+        result.status='needs-review';result.blocker=verified?'Direct employer posting verified; employer application navigation requires manual validation. No form filled.':'Direct employer link opened; destination role, employer or remote eligibility requires review. No form filled.';return result;
+      }
       form=await findApplicationScope(landing);
       if(await stopAtProfile(landing,form))return result;
     }
