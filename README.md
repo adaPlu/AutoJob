@@ -413,3 +413,7 @@ The one-click launcher forwards monitored-mode limits to preflight. Exit code 2 
 ### Job-board navigation safeguards
 
 Jobright: dismiss only the identified Orion resume-tip tour, then use the ordinary Apply control; extract the employer from a corroborated role/company title. Wellfound: recognize profile-based application modals but hold them for manual review until attached-profile resume proof is supported. Jobicy: verify the worker account during readiness; no automatic profile edits. iCIMS: use same-requisition posting frames instead of corporate contact forms. SmartRecruiters custom preliminary questions remain manual-review items.
+
+### ATS attachment evidence
+
+Lever upload widgets require the expected filename plus visible upload success, with no processing or failure indicator. SmartRecruiters custom resume dropzones are inspected separately from profile photos, with matching filename, RESUME attachment type and nonempty attachment ID. Custom one-click and preliminary screens remain manual-review items; required privacy checkboxes are not automatically accepted, even when prechecked.
