@@ -132,3 +132,8 @@ test('read-only direct ATS inspection captures required questions without submit
 
 
 test('approved free text reuses exact question across required markers and text widgets',()=>{const root=temp();try{const q={question:'What is your notice period?',type:'text',options:[]};saveAnswer(root,job,q,'Two weeks','reusable');assert.equal(matchingAnswer(readAnswers(root),{url:'https://example.test/other'},{...q,question:q.question+' *',type:'textarea'}).answer,'Two weeks');assert.equal(matchingAnswer(readAnswers(root),job,{...q,type:'number'}),null);assert.equal(matchingAnswer(readAnswers(root),job,{...q,question:'What is your minimum notice period?'}),null);}finally{fs.rmSync(root,{recursive:true,force:true});}});
+
+
+test('readiness approves a repeat only when a required answer is newly resolved',async()=>{
+ const root=temp();try{const q={question:'What is your notice period?',type:'text',required:true,options:[]};const j={...job,blocker:'Required fields',questions:[q],lastInspectedAt:'2026-11-01T00:00:00Z'};let inputs=['Two weeks','START'];let r=await runReadiness({root,config:{},profile:{},logger:{log(){},warn(){}},probe:async()=>({ok:true}),queue:()=>({jobs:[j],technical:[]}),ask:async()=>inputs.shift()});assert.deepEqual(r.retryUrls,[job.url]);inputs=['START'];r=await runReadiness({root,config:{},profile:{},logger:{log(){},warn(){}},probe:async()=>({ok:true}),queue:()=>({jobs:[{...j,lastInspectedAt:'2099-01-01T00:00:00Z'}],technical:[]}),ask:async()=>inputs.shift()});assert.deepEqual(r.retryUrls,[]);}finally{fs.rmSync(root,{recursive:true,force:true});}
+});

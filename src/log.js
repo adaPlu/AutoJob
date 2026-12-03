@@ -75,7 +75,9 @@ export function applicationHistory(logPath) {
   for (const row of readLog(logPath)) {
     if (!row.url) continue;
     const url = key(row.url);
-    const value = history.get(url) || { last:'', attempts:0, permanent:false, uncertain:false };
+    const value = history.get(url) || { last:'', attempts:0, inspections:0, permanent:false, uncertain:false };
+    value.inspections++;
+    value.lastInspectedAt=row.timestamp||value.lastInspectedAt||'';
     value.last = row.status || '';
     if (PERMANENT_STATUSES.has(row.status)) value.permanent = true;
     if (UNCERTAIN_STATUSES.has(row.status)) value.uncertain = true;
@@ -97,6 +99,43 @@ export function shouldSkipJob(url, history, ledger, maxAttempts=3) {
     return `submit-ledger-${inFlight.state}`;
   }
   if ((record?.attempts || 0) >= maxAttempts) return 'retry-limit-reached';
+  return '';
+}
+
+// Stable requisition IDs on known ATS hosts identify the same posting even
+// when apply/detail routes or tracking parameters differ. Never collapse
+// unrelated companies or generic career paths just because titles match.
+export function inspectionIdentity(url){
+  const k=key(url);
+  try{
+    const u=new URL(k),p=u.pathname.split('/').filter(Boolean),h=u.hostname.toLowerCase();
+    if(['jobs.ashbyhq.com','jobs.lever.co'].includes(h)&&p.length>=2&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(p[1]))return h+'|'+p[0].toLowerCase()+'|'+p[1].toLowerCase();
+    if(['boards.greenhouse.io','job-boards.greenhouse.io'].includes(h)&&p[1]==='jobs'&&/^\d+$/.test(p[2]||''))return 'greenhouse|'+p[0].toLowerCase()+'|'+p[2];
+    if(h.endsWith('.icims.com')&&p[0]==='jobs'&&/^\d+$/.test(p[1]||''))return h+'|'+p[1];
+    if(['indeed.com','www.indeed.com'].includes(h)&&/^\/(?:viewjob|rc\/clk|pagead\/clk)$/.test(u.pathname)&&/^[a-z0-9]+$/i.test(u.searchParams.get('jk')||''))return 'indeed|'+u.searchParams.get('jk');
+  }catch{}
+  return k;
+}
+export function buildInspectionIndex(history,ledger=new Map()){
+  const index=new Map();
+  const add=(url,record,ledgerEntry=false)=>{
+    const identity=inspectionIdentity(url);const existing=index.get(identity)||{urls:new Set(),protected:false,inspected:false};existing.urls.add(key(url));
+    if(!ledgerEntry)existing.inspected=true;
+    if(ledgerEntry?!['needs-review','submission-failed','manual-confirmed-not-submitted','ready-for-submit','blocked'].includes(record.state):record.permanent||record.uncertain)existing.protected=true;
+    index.set(identity,existing);
+  };
+  for(const [url,record] of history)add(url,record);
+  for(const [url,record] of ledger)add(url,record,true);
+  return index;
+}
+
+// Discovery history is separate from submission protection. An explicit retry
+// can override inspection history, never a protected or uncertain submit.
+export function inspectionRepeatReason(url,history,{skipPreviouslyInspected=true,approvedRetries=new Set(),inspectionIndex=null}={}){
+  const k=key(url);
+  const alias=inspectionIndex?.get(inspectionIdentity(k));
+  if(alias?.protected)return 'protected-requisition-alias';
+  if(skipPreviouslyInspected&&(history.has(k)||alias?.inspected)&&!approvedRetries.has(k))return 'previously-inspected-held';
   return '';
 }
 

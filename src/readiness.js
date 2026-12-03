@@ -32,7 +32,7 @@ export function buildReadinessQueue(root,config,profile){
   if(!['needs-review','blocked','authentication-required','ready-no-submit-button'].includes(r.status))continue;
   if(shouldSkipJob(url,history,ledger,config.maxJobAttempts||3))continue;
   if(/possible duplicate/i.test(r.blocker))continue;
-  const item={url,company:r.company,title:r.title,source:r.source,blocker:r.blocker,status:r.status};
+  const item={url,company:r.company,title:r.title,source:r.source,blocker:r.blocker,status:r.status,lastInspectedAt:r.timestamp};
   // Technical failures are not operator questions. Registration redirects are.
   const registration=/\/(?:sign-up|signup|register|login|sign-in)(?:[/?#]|$)/i.test(r.blocker);
   // The Ashby mixed-media upload defect was repaired in main; do not ask
@@ -178,7 +178,7 @@ async function collectOne(root,job,q,ask,logger,records){
  }
 }
 export async function runReadiness({root,config,profile,ask=defaultAsk,logger=console,probe=probeGmail,queue=buildReadinessQueue,onStage=()=>{},inspect=null}){
- const report={createdAt:new Date().toISOString(),proceed:false,heldUrls:[],decisions:[]};
+ const report={createdAt:new Date().toISOString(),proceed:false,heldUrls:[],retryUrls:[],decisions:[]};
  const jobAnswers=new Map(),records=readAnswers(root);
  const finish=()=>{writeReadinessReport(root,report);return {...report,jobAnswers};};
  onStage('readiness-building-queue','Reading recent operator blockers');
@@ -210,7 +210,7 @@ export async function runReadiness({root,config,profile,ask=defaultAsk,logger=co
   const legal=/legal acknowledgement|consent/i.test(job.blocker||'');
   const fieldBlocker=/required fields|before submit:|unanswered|truthful answers/i.test(job.blocker||'');
   let inspection=null;
-  if(!legal&&fieldBlocker&&inspect){
+  if(!legal&&fieldBlocker&&inspect&&(config.skipPreviouslyInspected===false||!questions.length)){
    onStage('inspecting-missing-questions','Posting '+(i+1)+' of '+q.jobs.length+' ('+job.source+')');
    inspection=await inspect(job);
    if(inspection&&Array.isArray(inspection.questions)&&!inspection.inspectionError){
@@ -222,21 +222,22 @@ export async function runReadiness({root,config,profile,ask=defaultAsk,logger=co
   const eligible=required.filter(q=>supported(q)&&!q.manualOnly&&!manualOnlyQuestion(q.question)&&!protectedQuestion.test(q.question));
   let held=legal||!fieldBlocker||!!inspection?.ineligible||!eligible.length||required.some(q=>!eligible.includes(q));
   let reason=inspection?.ineligible?'ineligible-location':legal?'manual-consent':!fieldBlocker?'non-question-blocker':!eligible.length?'no-reliably-captured-required-question':held?'unsupported-or-manual-question':'answers-ready-for-validation';
-  const answers={};
+  const answers={};let newlyResolved=false;
   if(!legal&&fieldBlocker&&!inspection?.ineligible){
    for(const question of eligible){
-    if(knownAnswer(records,job,question,profile,config)){report.questionsReused++;continue;}
+    if(knownAnswer(records,job,question,profile,config)){report.questionsReused++;const saved=matchingAnswer(records,job,question);if(saved&&Date.parse(saved.confirmedAt)>Date.parse(job.lastInspectedAt))newlyResolved=true;continue;}
     onStage('waiting-for-screening-answer','Posting '+(i+1)+' of '+q.jobs.length+' ('+job.source+')');
     report.questionsAsked++;
     const result=await collectOne(root,job,question,ask,logger,records);
     if(result.cancel)return finish();
     if(result.value===undefined){held=true;reason='question-skipped';}
-    else{answers[question.question]=result.value;report.answersSaved++;}
+    else{answers[question.question]=result.value;report.answersSaved++;newlyResolved=true;}
     writeReadinessReport(root,report);
    }
   }
   jobAnswers.set(job.url,answers);
   if(held)report.heldUrls.push(job.url);
+  else if(newlyResolved)report.retryUrls.push(job.url);
   report.decisions.push({url:job.url,decision:held?'AUTO-HOLD':'ANSWERS-READY',reason,inspectionError:inspection?.inspectionError||undefined});
   writeReadinessReport(root,report);
  }

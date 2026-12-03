@@ -335,7 +335,7 @@ async function extractLinksSafely(page, attempts = 5) {
   throw lastError || new Error('Unable to extract job links from the current page.');
 }
 
-export async function discoverFromSource(page, source, query, limit=15, maxPages=2, config={}, {signal,progress=()=>{}}={}) {
+export async function discoverFromSource(page, source, query, limit=15, maxPages=2, config={}, {signal,progress=()=>{},acceptCandidate=()=>true}={}) {
   const def = SOURCE_DEFS[source];
   if (!def) return [];
   const url = def.search(query);
@@ -387,7 +387,8 @@ export async function discoverFromSource(page, source, query, limit=15, maxPages
     for(const candidate of rankDiscoveryLinks(links,schemaJobs,source,page.url()||current,config)){
       if(signal?.aborted)throw signal.reason;
       if(seen.has(candidate.url))continue;
-      seen.add(candidate.url);out.push({source,query,url:candidate.url,anchorText:candidate.anchorText});
+      seen.add(candidate.url);if(!acceptCandidate(candidate.url))continue;
+      out.push({source,query,url:candidate.url,anchorText:candidate.anchorText});
       if(out.length>=limit)break;
     }
     if(out.length>=limit||pageNumber>=maxPages-1)break;

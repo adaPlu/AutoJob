@@ -8,6 +8,8 @@
   "submissionVerifyTimeoutMs": 30000,
   "maxApplicationSteps": 14,
   "maxJobAttempts": 3,
+  "skipPreviouslyInspected": true,
+  "retryPreviouslyInspectedUrls": [],
   "maxJobsPerRun": 200,
   "maxJobsPerSource": 12,
   "minFitScore": 2,

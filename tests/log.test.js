@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { parseCsv, readLog, appendLog, ensureLog, applicationHistory, shouldSkipJob, HEADER } from '../src/log.js';
+import { parseCsv, readLog, appendLog, ensureLog, applicationHistory, shouldSkipJob, inspectionRepeatReason, buildInspectionIndex, HEADER } from '../src/log.js';
 import { readLedger, updateLedger } from '../src/submission-ledger.js';
 function tmp() { return fs.mkdtempSync(path.join(os.tmpdir(),'jobauto-test-')); }
 test('CSV handles quoted commas and linebreaks, old schema migration preserves data',()=>{
@@ -101,3 +101,14 @@ test('legacy ledger tracking aliases survive upgrade and avoid duplicate submit 
     assert.equal(shouldSkipJob('https://www.linkedin.com/jobs/view/4488434260/',new Map(),readLedger(file)),'');
   }finally{fs.rmSync(dir,{recursive:true,force:true});}
 });
+
+
+test('previous invalid and review postings are held before discovery, with deliberate retry only',()=>{
+ const dir=tmp();try{const file=path.join(dir,'log.csv');const a='https://jobs.example.com/a',b='https://jobs.example.com/b',c='https://jobs.example.com/c';for(let i=0;i<22;i++)appendLog(file,{url:a,status:'needs-review'});appendLog(file,{url:b,status:'skipped-not-individual-job'});appendLog(file,{url:c,status:'submit-clicked-unverified'});const hist=applicationHistory(file);assert.equal(hist.get(a).inspections,22);assert.equal(inspectionRepeatReason(a,hist),'previously-inspected-held');assert.equal(inspectionRepeatReason(b,hist),'previously-inspected-held');assert.equal(inspectionRepeatReason(a,hist,{approvedRetries:new Set([a])}),'');assert.ok(shouldSkipJob(c,hist,new Map()));assert.equal(inspectionRepeatReason('https://jobs.example.com/new',hist),'');}finally{fs.rmSync(dir,{recursive:true,force:true});}
+});
+test('stable ATS requisition aliases are held without merging distinct IDs',()=>{
+ const a='https://jobs.ashbyhq.com/acme/11111111-1111-1111-1111-111111111111';const b='https://careers-acme.icims.com/jobs/123/software-engineer/job?width=900';const hist=new Map([[a,{uncertain:true}],[b,{last:'needs-review'}]]);const inspectionIndex=buildInspectionIndex(hist);assert.equal(inspectionRepeatReason(a+'/application?visit=2',hist,{inspectionIndex,approvedRetries:new Set([a+'/application?visit=2'])}),'protected-requisition-alias');assert.equal(inspectionRepeatReason(b.replace('900','1200'),hist,{inspectionIndex}),'previously-inspected-held');assert.equal(inspectionRepeatReason(b.replace('/123/','/124/'),hist,{inspectionIndex}),'');
+});
+
+
+test('an old unprotected alias cannot override a protected requisition record',()=>{const a='https://jobs.lever.co/acme/11111111-1111-1111-1111-111111111111',b=a+'/apply';const hist=new Map([[a,{uncertain:true}],[b,{last:'needs-review'}]]);assert.equal(inspectionRepeatReason(b,hist,{inspectionIndex:buildInspectionIndex(hist),approvedRetries:new Set([b]),skipPreviouslyInspected:false}),'protected-requisition-alias');});
