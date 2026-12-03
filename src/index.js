@@ -6,7 +6,7 @@ import { discoverFromSource, normalizeUrl, SOURCE_DEFS } from './discover.js';
 import { discoverFromFeed } from './feeds.js';
 import { buildDiscoveryPlan } from './discovery-plan.js';
 import { processJob } from './apply.js';
-import { appendLog, ensureLog, applicationHistory, shouldSkipJob } from './log.js';
+import { appendLog, ensureLog, applicationHistory, shouldSkipJob, inspectionRepeatReason, buildInspectionIndex, inspectionIdentity } from './log.js';
 import { ledgerPath, readLedger, updateLedger } from './submission-ledger.js';
 import { runWithWatchdog, watchdogTimeoutMs, settleWithin } from './watchdog.js';
 import { loadJson, resolveFromRoot } from './profile.js';
@@ -147,12 +147,14 @@ if(onlyPreLogin){
 }
 const blockedSources=new Set(loginStage.blockedSources||[]);
 let heldUrls=new Set();
+let approvedRetries=new Set((Array.isArray(config.retryPreviouslyInspectedUrls)?config.retryPreviouslyInspectedUrls:[]).filter(x=>typeof x==='string').map(x=>normalizeUrl(x,x)||x));
 if(!dryRun){
  try{
   runStatus('waiting-for-readiness','Complete Gmail, screening and extension review; explicit START required.');
   const readiness=await runReadiness({root,config:{...config,sources:(config.sources||[]).filter(s=>!blockedSources.has(s))},profile,inspect:job=>inspectMissingQuestions(context,job,profile),onStage:(stage,detail)=>runStatus(stage,detail)});
   if(!readiness.proceed){finishStatus('readiness-canceled','No search or submission started.',{jobsProcessed:0,applicationAttempts:0,searches:0});await loginStage.releaseLoginTabs?.();await loginStage.searchPage?.close().catch(()=>{});await browser.close().catch(()=>{});process.exit(2);}
   heldUrls=new Set(readiness.heldUrls.map(url=>normalizeUrl(url,url)||url));
+  for(const url of readiness.retryUrls||[])approvedRetries.add(normalizeUrl(url,url)||url);
   profile=loadJson(profilePath);
   requirePreflight(inspectConfiguration(config,profile,resumePath,{dryRun}));
  }catch(error){
@@ -185,10 +187,20 @@ const sourceFull=source=>(applicationAttemptsBySource[source]||0)>=maxSourceJobs
 const browserSearchesBySource={};
 const applicationAttemptsBySource={};
 const candidatesBySource={};
-const seen=new Set();
+const seen=new Set(),seenRequisitions=new Set();
 const history=applicationHistory(logPath);
 const ledger=readLedger(ledgerFile);
 const maxAttempts=Math.max(1,Number(config.maxJobAttempts)||3);
+let inspectionIndex=buildInspectionIndex(history,ledger);
+const historicalSkip=url=>shouldSkipJob(url,history,ledger,maxAttempts)||inspectionRepeatReason(url,history,{skipPreviouslyInspected:config.skipPreviouslyInspected!==false,approvedRetries,inspectionIndex});
+// Filter history before the discovery candidate limit, so a page full of old
+// results doesn't consume the available candidate slots.
+function acceptDiscoveryCandidate(url){
+ if(seen.has(url)||seenRequisitions.has(inspectionIdentity(url)))return false;
+ const reason=heldUrls.has(url)?'operator-readiness-hold':historicalSkip(url);
+ if(reason){seen.add(url);recordSkip(reason);return false;}
+ return true;
+}
 let searchPage;
 try {
   const { acquireSearchTab }=await import('./browser.js');
@@ -208,15 +220,16 @@ try {
 
 async function attempt(job){
   const url=normalizeUrl(job.url,job.url);
-  if(!url || seen.has(url) || budget.exhausted) return false;
+  if(!url || seen.has(url) || seenRequisitions.has(inspectionIdentity(url)) || budget.exhausted) return false;
   if(heldUrls.has(url)){recordSkip('operator-readiness-hold');return false;}
   const urlSource=sourceFor(url),directSource='direct:'+new URL(url).hostname;
   if(blockedSources.has(job.source)||blockedSources.has(urlSource)||blockedSources.has(directSource)){recordSkip(`prelogin-${job.source}-needs-signin`);return false;}
   seen.add(url);
-  const previous=shouldSkipJob(url,history,ledger,maxAttempts);
+  const previous=historicalSkip(url);
   if(previous){recordSkip(previous);return false;}
   // No title-only keyword score gate: candidates often have only "Software Engineer" as link text.
   // Evaluate actual skills and remote eligibility after opening the complete posting.
+  seenRequisitions.add(inspectionIdentity(url));
   discovered++;
   console.log(`\n[posting ${processed+1}/${budget.inspectionLimit}; applications ${budget.applicationAttempts}/${maxJobs}] Inspecting: ${url}`);
   let result,applicationStarted=false;
@@ -249,8 +262,9 @@ async function attempt(job){
   simplifyStartClicks += Number(result.simplifyStartClicks || 0);
   if (Number(result.simplifyClicks || 0)>0 || Number(result.simplifyStartClicks || 0)>0) simplifyUsed++;
   // Keep per-run dedup + uncertainty in sync without reparsing the CSV per job.
-  if (['submitted-confirmed','already-applied'].includes(result.status)) history.set(url,{last:result.status,permanent:true});
-  if (['submitted-pending-receipt','submit-clicked-unverified'].includes(result.status)) history.set(url,{last:result.status,uncertain:true});
+  const previousRecord=history.get(url)||{};
+  history.set(url,{...previousRecord,last:result.status,inspections:(previousRecord.inspections||0)+1,lastInspectedAt:result.timestamp||new Date().toISOString(),permanent:previousRecord.permanent||['submitted-confirmed','submitted-verified','submitted-email-confirmed','already-applied','skipped-title','skipped-not-clearly-remote'].includes(result.status),uncertain:previousRecord.uncertain||['submitted-pending-receipt','submit-clicked-unverified','submission-unverified','submit-attempted'].includes(result.status)});
+  inspectionIndex=buildInspectionIndex(history,readLedger(ledgerFile));
   // Count genuine application workflows, not candidate pages rejected by fit/remote gates.
   const started=applicationStarted || result.applicationStarted===true ||
     ['submitted-confirmed','submitted-pending-receipt','submit-clicked-unverified','submission-failed'].includes(result.status);
@@ -338,7 +352,7 @@ try {
     try {
       const pageForSearch=searchPage;
       const outcome=await runWithWatchdog({label:`search ${source}: ${query}`,timeoutMs:watchdogMs,
-        task:({signal,progress})=>discoverFromSource(pageForSearch,source,query,Math.min(30,perSearchCandidates,maxSourceInspections-sourceCount),Math.max(1,Number(config.maxPagesPerSearch)||2),config,{signal,progress}),
+        task:({signal,progress})=>discoverFromSource(pageForSearch,source,query,Math.min(30,perSearchCandidates,maxSourceInspections-sourceCount),Math.max(1,Number(config.maxPagesPerSearch)||2),config,{signal,progress,acceptCandidate:acceptDiscoveryCandidate}),
         onTimeout:()=>pageForSearch.close({runBeforeUnload:false})});
       if(outcome.timedOut){
         timeouts++;recordSkip(`search-${source}-timeout`);

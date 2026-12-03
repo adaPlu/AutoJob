@@ -433,3 +433,7 @@ Set `usOnly: true` to require evidence that a remote role permits workers in the
 ### Form quality follow-up
 
 Recognize the observed Jobright cover-letter tour and Betterteam same-requisition native resume entry. Searchable ARIA dropdowns require a linked popup, exact unique choice and explicit committed selection. Approved exact free-text screening answers can survive required-marker and single-line/multiline widget changes. Native resume files are checked against configured bytes; application artifacts distinguish native file selection from ATS upload widgets or attachment IDs. Quality records include visible required-control completion counts; unsupported custom widgets still require manual validation.
+
+### Discovery history gate
+
+By default, normal discovery skips all previously logged normalized job URLs before opening their pages, including invalid listings and unresolved forms. `skipPreviouslyInspected: false` restores the old inspection retry behavior. A newly confirmed screening answer after the last inspection, or an explicit `retryPreviouslyInspectedUrls` entry, can authorize reinspection; neither overrides confirmed, uncertain, ledger-protected or retry-limited submissions. Remove explicit retry entries after their intended use. Search pages filter known candidates before applying candidate limits. History is append-only and prior outcomes are not erased.
