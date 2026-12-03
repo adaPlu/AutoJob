@@ -429,3 +429,7 @@ Set `usOnly: true` to require evidence that a remote role permits workers in the
 ### Application quality and resume-grounded letters
 
 `applicationQualityAudit` checks clearly labeled identity/contact fields against the verified applicant profile before advancing and submitting. Mismatches are held for review; unknown screening facts are not guessed. `coverLetter.resumeGrounded` extracts the exact configured PDF used for the application and limits letter qualifications to resume-supported facts. `generateForOptional` includes explicit optional cover-letter slots. Text and native selected file bytes are rechecked before advancing/submitting; unsupported or unverified required letters are held. Files are content-addressed to avoid stale drafts. Employer server upload confirmation is not inferred from native file selection.
+
+### Form quality follow-up
+
+Recognize the observed Jobright cover-letter tour and Betterteam same-requisition native resume entry. Searchable ARIA dropdowns require a linked popup, exact unique choice and explicit committed selection. Approved exact free-text screening answers can survive required-marker and single-line/multiline widget changes. Native resume files are checked against configured bytes; application artifacts distinguish native file selection from ATS upload widgets or attachment IDs. Quality records include visible required-control completion counts; unsupported custom widgets still require manual validation.

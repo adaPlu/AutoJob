@@ -5,7 +5,11 @@ import path from 'node:path';
 import {createHash} from 'node:crypto';
 export const manualOnlyQuestion=q=>/\b(?:captcha|password|ssn|social security|date of birth|birth|age|disab\w*|gender|pronouns|race|ethnic\w*|veteran|criminal|conviction|signature|certif\w*|attest\w*|arbitration|terms|consent|agree|background check|security clearance|religio\w*|national origin)\b/i.test(q||'');
 const norm=s=>String(s??'').normalize('NFKC').trim().replace(/\s+/g,' ').toLowerCase();
-const fingerprint=q=>JSON.stringify([norm(q.question),q.type||'',(q.options||[]).map(norm).sort()]);
+// Required asterisks are display metadata, not a change in the question.
+// Keep exact wording and option sets; allow the same approved free-text answer
+// to move between a single-line and multiline control.
+const questionNorm=s=>norm(s).replace(/\s*[*\u2731\u2733]+\s*$/u,'').trim();
+const fingerprint=q=>JSON.stringify([questionNorm(q.question),['text','textarea'].includes(q.type)?'text':q.type||'',(q.options||[]).map(norm).sort()]);
 const dir=root=>path.join(root,'data','screening-answers');
 export function saveAnswer(root,job,q,answer,scope='posting'){
  if(q.manualOnly||manualOnlyQuestion(q.question)||!q.question||!Array.isArray(q.options))throw Error('Question requires manual review');

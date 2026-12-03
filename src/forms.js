@@ -184,8 +184,9 @@ async function selectSemantic(el, target) {
   const want=norm(target);
   if(!want) return false;
   const options=await el.evaluate(e=>[...e.options].map(x=>({label:x.textContent.trim(),value:x.value,disabled:x.disabled,selected:x.selected}))).catch(()=>[]);
-  const match=options.find(o=>!o.disabled && matchesOption(o.label,o.value,target));
-  if(!match) return false;
+  const matches=options.filter(o=>!o.disabled && matchesOption(o.label,o.value,target));
+  if(matches.length!==1) return false;
+  const match=matches[0];
   if(match.selected)return false;
   try {await el.selectOption(match.value,{timeout:2500});return true;}catch{return false;}
 }
@@ -198,9 +199,17 @@ async function chooseCustomCombobox(el, value, root) {
   const popups=doc.locator('[role="listbox"],[role="menu"]').filter({visible:true});
   // When no ARIA relation exists, require a single popup newly opened by this field.
   if(await popups.count().catch(()=>0))return false;
+  let typed=false,committed=false;
+  const searchable=await el.evaluate(e=>e.tagName==='INPUT'&&!e.readOnly&&['text','search'].includes(e.type)&&e.getAttribute('aria-autocomplete')==='list'&&!String(e.value||'').trim()).catch(()=>false);
   try {
     await el.click({timeout:2500});
-    for(let i=0;i<15;i++){
+    if(searchable){
+      // Only search an explicitly linked listbox. No typing into arbitrary controls.
+      const ids=String(await el.getAttribute('aria-controls').catch(()=>null)||await el.getAttribute('aria-owns').catch(()=>null)||'').split(/\s+/).filter(Boolean);
+      if(ids.length!==1)return false;
+      await el.fill(String(value),{timeout:2200});typed=true;
+    }
+    for(let i=0;i<25;i++){
       const ids=String(await el.getAttribute('aria-controls').catch(()=>null)||await el.getAttribute('aria-owns').catch(()=>null)||'').split(/\s+/).filter(Boolean);
       const count=await popups.count().catch(()=>0);
       if(count===1){
@@ -212,12 +221,23 @@ async function chooseCustomCombobox(el, value, root) {
           const opt=options.nth(j);if(!await opt.isVisible().catch(()=>false)||!await opt.isEnabled().catch(()=>false))continue;
           if(matchesOption(await opt.innerText().catch(()=>''),'',value))matches.push(opt);
         }
-        if(matches.length===1){await matches[0].click({timeout:2200});return true;}
+        if(matches.length===1){
+            await matches[0].click({timeout:2200});
+            if(!searchable)return true;
+            // A typed string is not selection evidence. Require a collapsed
+            // popup plus the exact displayed choice and explicit selected state.
+            for(let k=0;k<10;k++){
+              const state=await el.evaluate(e=>({value:e.value||'',selected:e.getAttribute('data-value')||e.getAttribute('aria-valuetext')||'',expanded:e.getAttribute('aria-expanded')})).catch(()=>null);
+              if(state&&state.expanded==='false'&&state.selected&&matchesOption(state.value,'',value)&&matchesOption(state.selected,'',value)){committed=true;return true;}
+              await new Promise(r=>setTimeout(r,100));
+            }
+            return false;
+          }
         if(matches.length>1)return false;
       }else if(count>1)return false;
       await new Promise(r=>setTimeout(r,100));
     }
-  }catch{}finally{await el.press('Escape',{timeout:750}).catch(()=>{});}
+  }catch{}finally{if(typed&&!committed)await el.fill('',{timeout:1000}).catch(()=>{});await el.press('Escape',{timeout:750}).catch(()=>{});}
   return false;
 }
 
@@ -357,10 +377,20 @@ async function waitSmartResume(widget,filename,waitForUpload=false){
  do{if(await smartResumeAttached(widget,filename))return true;if(Date.now()>=until)return false;await new Promise(r=>setTimeout(r,350));}while(true);
 }
 
-async function verifyResumeInput(el,filename,{waitForUpload=false}={}){
+async function verifyResumeInput(el,filename,{waitForUpload=false,localPath=''}={}){
   const ashby=await el.evaluate(e=>e.ownerDocument.location.hostname==='jobs.ashbyhq.com'&&e.id==='_systemfield_resume').catch(()=>false);
   const lever=await el.evaluate(e=>e.ownerDocument.location.hostname==='jobs.lever.co'&&e.id==='resume-upload-input'&&!!e.closest('a.visible-resume-upload')).catch(()=>false);
-  if(!ashby&&!lever)return el.evaluate((e,name)=>[...(e.files||[])].some(f=>f.name===name),filename).catch(()=>false);
+  if(!ashby&&!lever){
+    // Native file selection is local evidence, not a server receipt. Verify
+    // actual bytes when the configured file is available, not just its name.
+    if(localPath&&fs.existsSync(localPath)){
+      try{const expected=fs.readFileSync(localPath);if(expected.length>10*1024*1024)return false;
+        const bytes=await el.evaluate(async(e,name)=>{const f=e.files?.[0];if(e.files?.length!==1||f.name!==name||f.size>10*1024*1024)return null;return Array.from(new Uint8Array(await f.arrayBuffer()));},filename);
+        return !!bytes&&Buffer.from(bytes).equals(expected);
+      }catch{return false;}
+    }
+    return el.evaluate((e,name)=>e.files?.length===1&&e.files[0].name===name,filename).catch(()=>false);
+  }
   const until=Date.now()+(waitForUpload?12000:0);
   do{
     if(await (ashby?ashbyResumeAttached(el,filename):leverResumeAttached(el,filename)))return true;
@@ -445,9 +475,10 @@ export async function fillApplicationScope({root,profile,config,resumePath}) {
           !(ext==='.docx' && accepts.includes('application/vnd.openxmlformats-officedocument.wordprocessingml.document')))continue;
       try{
         const existing=await el.evaluate(e=>[...(e.files||[])].map(f=>f.name));
-        const uploadedNow=!existing.includes(basename) && !await verifyResumeInput(el,basename);
+        const custom=await el.evaluate(e=>e.ownerDocument.location.hostname==='jobs.ashbyhq.com'||e.ownerDocument.location.hostname==='jobs.lever.co').catch(()=>false);
+        const uploadedNow=!(custom&&existing.includes(basename))&&!await verifyResumeInput(el,basename,{localPath:resumePath});
         if(uploadedNow)await el.setInputFiles(resumePath,{timeout:6500});
-        const verified=await verifyResumeInput(el,basename,{waitForUpload:true});
+        const verified=await verifyResumeInput(el,basename,{waitForUpload:true,localPath:resumePath});
         if(verified){selectedResume=true;if(uploadedNow)fills++;break;}
       }catch{}
     }
@@ -529,6 +560,7 @@ export async function getRequiredBlockers(root,resumePath='') {
     const blank=await el.evaluate(e=>{
       const val=e.value||e.getAttribute('data-value')||e.getAttribute('aria-valuetext')||'';
       const text=(e.innerText||e.textContent||'').trim();
+      if(e.tagName==='INPUT'&&e.getAttribute('aria-autocomplete')==='list')return !String(e.getAttribute('data-value')||e.getAttribute('aria-valuetext')||'').trim()||!String(e.value||'').trim()||e.getAttribute('aria-expanded')==='true';
       return !String(val).trim() && (!text || /^(select|choose|please|--)/i.test(text));
     }).catch(()=>false);
     if(blank){const d=await detailsOf(el);missing.push(`Dropdown: ${compact(d?.desc).slice(0,90)||'required option'}`);}
@@ -540,6 +572,23 @@ export async function getRequiredBlockers(root,resumePath='') {
 
 // Verify unambiguous identity/contact controls, including prefilled values.
 // Never rewrite a user's existing answer on the basis of a fuzzy field label.
+export async function requiredFieldMetrics(root){
+ const values=await root.locator('input[required],textarea[required],select[required],[aria-required="true"]').evaluateAll(els=>els.filter(e=>!e.disabled&&e.getClientRects().length&&getComputedStyle(e).visibility!=='hidden').map(e=>{
+  const type=e.type||e.getAttribute('role')||e.tagName.toLowerCase();
+  const placeholder=e.tagName==='SELECT'&&/^(?:select|choose|please|--|not selected)\b/i.test(e.options[e.selectedIndex]?.textContent?.trim()||'');
+  let complete=(e.checkValidity?.()??true)&&!!String(e.value||'').trim()&&!placeholder;
+  if(type==='radio'||type==='checkbox')complete=e.checked===true||e.getAttribute('aria-checked')==='true';
+  if(type==='radiogroup')complete=!!e.querySelector('[aria-checked="true"],input:checked');
+  if(type==='combobox'||e.getAttribute('role')==='combobox')complete=!!String(e.getAttribute('data-value')||e.getAttribute('aria-valuetext')||(e.getAttribute('aria-autocomplete')!=='list'?e.value:'' )||'').trim()&&e.getAttribute('aria-expanded')!=='true';
+  if(type==='file')complete=!!e.files?.length;
+  return {type,group:type==='radio'?e.name||e.id:'',complete:complete&&e.getAttribute('aria-invalid')!=='true'};
+ })).catch(()=>null);
+ if(!values)return {required:0,completed:0,unknown:true};
+ const groups=new Map();let required=0,completed=0;
+ for(const v of values){if(['hidden','submit','button'].includes(v.type))continue;if(v.group){groups.set(v.group,!!groups.get(v.group)||v.complete);continue;}required++;if(v.complete)completed++;}
+ for(const complete of groups.values()){required++;if(complete)completed++;}
+ return {required,completed,unknown:false};
+}
 export async function auditApplicantFields(root,profile){
  const fields=await root.locator('input:not([type="hidden"]):not([type="file"]),textarea,select').evaluateAll(els=>els.filter(e=>!e.disabled&&e.getClientRects().length&&getComputedStyle(e).visibility!=='hidden').map(e=>{
   const label=[...(e.labels||[])].map(x=>{const copy=x.cloneNode(true);copy.querySelectorAll('input,textarea,select,button').forEach(y=>y.remove());return copy.textContent;}).join(' ')||e.getAttribute('aria-label')||String(e.getAttribute('aria-labelledby')||'').split(/\s+/).map(id=>e.ownerDocument.getElementById(id)?.textContent||'').join(' ')||e.getAttribute('autocomplete')||e.name||e.id||'';
@@ -562,7 +611,7 @@ export async function auditApplicantFields(root,profile){
   const equal=key==='phone'?phone(value)===phone(expected):['linkedin','github','portfolio'].includes(key)?link(value)===link(expected):key==='email'?value.toLowerCase()===String(expected).trim().toLowerCase():matchesOption(value,f.value,expected);
   if(!value||!equal)blockers.push('Applicant '+key+' missing or inconsistent with verified profile');
  }
- return {checked,required,blockers:[...new Set(blockers)]};
+ const metrics=await requiredFieldMetrics(root);return {checked,required:metrics.required,completed:metrics.completed,completionUnknown:metrics.unknown,blockers:[...new Set(blockers)]};
 }
 
 export async function formFingerprint(root) {
@@ -588,11 +637,11 @@ export async function getAction(root, patterns) {
 export async function inspectApplicationResume(root,resumePath,{waitForUpload=false}={}) {
   const base=resumePath?path.basename(resumePath):'';
   const smart=await smartResumeWidget(root);
-  if(smart){const verified=await waitSmartResume(smart,base,waitForUpload);return {fills:0,resumeInfo:{hasFileInput:true,verified,filename:verified?base:''}};}
+  if(smart){const verified=await waitSmartResume(smart,base,waitForUpload);return {fills:0,resumeInfo:{hasFileInput:true,verified,filename:verified?base:'',evidence:verified?'ats-attachment-id':'unverified'}};}
   const inputs=await resumeInputs(root);
-  let verified=false;
+  let verified=false,evidence='unverified';
   if(base)for(const item of inputs.suitable){
-    if(await verifyResumeInput(inputs.uploads.nth(item.index),base,{waitForUpload})){verified=true;break;}
+    if(await verifyResumeInput(inputs.uploads.nth(item.index),base,{waitForUpload,localPath:resumePath})){verified=true;evidence=await inputs.uploads.nth(item.index).evaluate(e=>e.ownerDocument.location.hostname==='jobs.ashbyhq.com'&&e.id==='_systemfield_resume'?'ats-upload-widget':e.ownerDocument.location.hostname==='jobs.lever.co'&&e.id==='resume-upload-input'?'ats-upload-widget':'native-file-selection').catch(()=> 'unverified');break;}
   }
-  return {fills:0,resumeInfo:{hasFileInput:inputs.suitable.length>0,verified,filename:verified?base:''}};
+  return {fills:0,resumeInfo:{hasFileInput:inputs.suitable.length>0,verified,filename:verified?base:'',evidence}};
 }
