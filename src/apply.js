@@ -121,6 +121,17 @@ export async function clickApplicationEntry(page,patterns,seen=new Set()){
     if(destinations.size===1){const [href,{loc,employer}]=[...destinations][0];const key=url+'|'+href;if(!seen.has(key)){seen.add(key);try{await loc.click({timeout:5000});return {clicked:true,label:'Apply on employer site',externalEmployer:employer,externalUrl:href};}catch(error){return {clicked:true,label:'Apply on employer site',externalEmployer:employer,externalUrl:href,clickError:normalizeEvidence(error.message)};}}}
    }
    if(/^https:\/\/(?:www\.)?jobright\.ai\/jobs\/info\//i.test(url))controls.push(frame.locator('button#apply-now-button-id').filter({hasText:/^\s*apply now\s*$/i}));
+   // Betterteam exposes this native entry on the job-specific /apply page.
+   // Require a same-host, same-requisition standard route; never choose Indeed SSO.
+   if(/^https:\/\/[a-z0-9-]+\.betterteam\.com\/[a-z0-9-]+\/apply\/?$/i.test(url)){
+    const u=new URL(url);const expected=u.pathname.replace(/\/$/,'')+'/standard';
+    const links=frame.getByRole('link',{name:'Apply with My Resume',exact:true});
+    const matches=[];
+    for(let i=0,n=Math.min(8,await links.count().catch(()=>0));i<n;i++){
+     const loc=links.nth(i);try{const dest=new URL(await loc.getAttribute('href'),url);if(dest.origin===u.origin&&dest.pathname===expected&&await loc.isVisible()&&await loc.isEnabled())matches.push(loc);}catch{}
+    }
+    if(matches.length===1)controls.push(matches[0]);
+   }
    if(/^https:\/\/jobs\.smartrecruiters\.com\//i.test(url))controls.push(frame.locator('a#st-apply[href*="/oneclick-ui/"]').filter({hasText:/^\s*i['?]m interested\s*$/i}));
    const names=[...patterns];
    if(/^https:\/\/www\.ycombinator\.com\/companies\/[^/]+\/jobs\//i.test(url)){
@@ -293,7 +304,7 @@ async function saveVerificationArtifact(page, outboxDir, job, result, observatio
     changedToConfirmationUrl:!!observation?.successUrl,
     independentAppliedCheck:!!result.independentApplied,
     resumeUploadVerified:result.resume_upload_verified==='yes',
-    coverLetterUsed:result.cover_letter_used,coverLetterPath:result.cover_letter_path,applicationQuality:result.applicationQuality||[],
+    coverLetterUsed:result.cover_letter_used,coverLetterPath:result.cover_letter_path,applicationQuality:result.applicationQuality||[],resumeAttachmentEvidence:result.resumeAttachmentEvidence||'unverified',
     button:result.submitButton || '', screenshotCaptured:false, htmlCaptured:false
   };
   try { await page.screenshot({path:path.join(dir,`${base}.png`),fullPage:true,timeout:12000}); artifact.screenshotCaptured=true; }
@@ -570,7 +581,7 @@ export async function processJob({context,job,config,profile,resumePath,outboxDi
       if (blockers.length) {result.status='needs-review';result.blocker=`Required fields need truthful answers: ${blockers.join('; ')}`;await saveReviewQuestions(form.root);return result;}
 
       if(config.coverLetter?.resumeGrounded===true){const proof=await verifyCoverLetterFields({root:form.root,config,draft:coverDraft,outboxDir,job:{url:job.url,title:result.title,company:result.company}});if(proof.errors.length){result.status='needs-review';result.blocker=proof.errors.join('; ');return result;}}
-      if(config.applicationQualityAudit===true){const audit=await auditApplicantFields(form.root,profile);result.applicationQuality.push({step:step+1,...audit});if(audit.blockers.length){result.status='needs-review';result.blocker='Applicant field audit: '+audit.blockers.join('; ');return result;}}
+      if(config.applicationQualityAudit===true){const audit=await auditApplicantFields(form.root,profile);result.applicationQuality.push({step:step+1,...audit,resumeVerifiedEarlier:resumeEverVerified,coverLetterStatus:result.cover_letter_used});if(audit.blockers.length){result.status='needs-review';result.blocker='Applicant field audit: '+audit.blockers.join('; ');return result;}}
       const submit=await getAction(form.root,SUBMIT_PATTERNS);
       if (submit) {
         if (!config.autoSubmit) {result.status='ready-for-submit';return result;}
@@ -585,9 +596,10 @@ export async function processJob({context,job,config,profile,resumePath,outboxDi
         if (CHALLENGE_TEXT.test(preSubmitText)) {result.status='blocked';result.blocker='Human verification required';return result;}
         // Never submit when HTML5 validation or unresolved required items remain.
         const finalResume=await inspectApplicationResume(form.root,resumePath,{waitForUpload:true});
+        result.resumeAttachmentEvidence=finalResume.resumeInfo.evidence||'unverified';
         if((config.requireResumeUpload??true)&&finalResume.resumeInfo.hasFileInput&&!finalResume.resumeInfo.verified){result.status='needs-review';result.blocker='Resume attachment no longer verified immediately before submit; no final click.';result.resume_upload_verified='no';return result;}
         if(config.coverLetter?.resumeGrounded===true){const proof=await verifyCoverLetterFields({root:form.root,config,draft:coverDraft,outboxDir,job:{url:job.url,title:result.title,company:result.company}});if(proof.errors.length){result.status='needs-review';result.blocker='Before submit: '+proof.errors.join('; ');return result;}}
-        if(config.applicationQualityAudit===true){const audit=await auditApplicantFields(form.root,profile);result.applicationQuality.push({step:step+1,final:true,...audit});const consent=await getLegalConsentBlockers(form.root);if(audit.blockers.length||consent.length){result.status='needs-review';result.blocker='Before submit: '+[...audit.blockers,...consent].join('; ');return result;}}
+        if(config.applicationQualityAudit===true){const audit=await auditApplicantFields(form.root,profile);result.applicationQuality.push({step:step+1,final:true,...audit,resumeAttachmentEvidence:result.resumeAttachmentEvidence,coverLetterStatus:result.cover_letter_used});const consent=await getLegalConsentBlockers(form.root);if(audit.blockers.length||consent.length){result.status='needs-review';result.blocker='Before submit: '+[...audit.blockers,...consent].join('; ');return result;}}
         const finalBlockers=await getRequiredBlockers(form.root,resumePath);
         if(finalBlockers.length){result.status='needs-review';result.blocker=`Before submit: ${finalBlockers.join('; ')}`;await saveReviewQuestions(form.root);return result;}
         const beforeSubmit=new Map();

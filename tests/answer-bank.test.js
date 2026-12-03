@@ -129,3 +129,6 @@ test('read-only direct ATS inspection captures required questions without submit
  assert.equal(await inspectMissingQuestions(ctx,{url:'https://example.test/job'},{country:'United States'}),null);
  }finally{await browser.close();}
 });
+
+
+test('approved free text reuses exact question across required markers and text widgets',()=>{const root=temp();try{const q={question:'What is your notice period?',type:'text',options:[]};saveAnswer(root,job,q,'Two weeks','reusable');assert.equal(matchingAnswer(readAnswers(root),{url:'https://example.test/other'},{...q,question:q.question+' *',type:'textarea'}).answer,'Two weeks');assert.equal(matchingAnswer(readAnswers(root),job,{...q,type:'number'}),null);assert.equal(matchingAnswer(readAnswers(root),job,{...q,question:'What is your minimum notice period?'}),null);}finally{fs.rmSync(root,{recursive:true,force:true});}});

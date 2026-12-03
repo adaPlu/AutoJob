@@ -84,10 +84,12 @@ async function dismissJobrightTour(frame,settings){
  const host=frame.locator('[role="dialog"].reactour__helper.reactour__helper--is-open');
  if(await host.count()!==1||!await host.isVisible().catch(()=>false))return null;
  const text=clean(await host.innerText({timeout:1300}).catch(()=>''));
- if(!/Boost Your Resume Here!/i.test(text)||!/Customizing your resume just got easier/i.test(text)||LEGAL_TEXT.test(text)||VERIFICATION_TEXT.test(text))return null;
- const exit=host.locator('button[id^="index_tour-exit-button-id__"]').filter({hasText:/^\s*EXIT\s*$/i});
+ const resume=/Boost Your Resume Here!/i.test(text)&&/Customizing your resume just got easier/i.test(text);
+ const cover=/Stand Out Among Applicants/i.test(text)&&/Get a personalized cover letter for every job you apply to/i.test(text);
+ if((!resume&&!cover)||LEGAL_TEXT.test(text)||VERIFICATION_TEXT.test(text))return null;
+ const exit=host.locator(resume?'button[id^="index_tour-exit-button-id__"]':'button[id^="index_cover-letter-tour-exit-button-id__"]').filter({hasText:/^\s*EXIT\s*$/i});
  if(await exit.count()!==1||!await exit.isVisible().catch(()=>false)||!await exit.isEnabled().catch(()=>false))return null;
- try{await exit.click({timeout:2300});return {kind:'notice',label:'Exit Jobright resume tour'};}catch{return null;}
+ try{await exit.click({timeout:2300});return {kind:'notice',label:resume?'Exit Jobright resume tour':'Exit Jobright cover-letter tour'};}catch{return null;}
 }
 
 // Handles cross-origin iframes via Playwright's public Frame API and open shadow DOM
