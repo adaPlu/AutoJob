@@ -41,3 +41,6 @@ test('feed failure propagates to caller for fallback, rather than fabricating jo
 
 
 test('US-only feed rejects unknown and explicit foreign requirements',()=>{const strict={...config,usOnly:true};const a=job('Junior Software Engineer',10,'USA'),b=job('Junior Software Engineer',11,'Europe'),c=job('Junior Software Engineer',12,'');c.jobExcerpt='Fully remote';const d=job('Junior Software Engineer (India)',13,'USA');d.jobExcerpt='Remote';assert.deepEqual(convertJobicy({jobs:[a,b,c,d]},strict).map(x=>x.feedId),['10']);});
+
+
+test('monitored first-pass quota leaves capacity for every planned source',async()=>{const {firstPassQuota}=await import('../src/discovery-plan.js');let remaining=47;for(let i=25;i>0;i--){const quota=firstPassQuota(remaining,i);assert.ok(quota>=1);remaining-=quota;}assert.ok(remaining>=0);assert.equal(firstPassQuota(0,3),0);});

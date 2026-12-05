@@ -21,3 +21,7 @@ export function buildDiscoveryPlan(config) {
   }
   return {feeds,browserTasks:tasks,searchBudget:budget,sourceCount:ordered.length};
 }
+
+// Give each planned source a first inspection before spending remaining
+// capacity on extra candidates. Unused capacity is recycled in round robin.
+export function firstPassQuota(remaining,remainingSources){return Math.max(0,Math.min(2,Math.floor(remaining/Math.max(1,remainingSources))));}

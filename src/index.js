@@ -4,7 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { discoverFromSource, normalizeUrl, SOURCE_DEFS } from './discover.js';
 import { discoverFromFeed } from './feeds.js';
-import { buildDiscoveryPlan } from './discovery-plan.js';
+import { buildDiscoveryPlan,firstPassQuota } from './discovery-plan.js';
 import { processJob } from './apply.js';
 import { appendLog, ensureLog, applicationHistory, shouldSkipJob, inspectionRepeatReason, buildInspectionIndex, inspectionIdentity } from './log.js';
 import { ledgerPath, readLedger, updateLedger } from './submission-ledger.js';
@@ -181,6 +181,7 @@ console.log(`Discovery plan: ${discoveryPlan.browserTasks.length} planned browse
 const maxSourceJobs=Math.max(1,Number(config.maxJobsPerSource)||12);
 const sourceCounts=new Map();
 const assistanceQueue=[];
+const profileBlockedSources=new Set();
 const maxSourceInspections=Math.max(maxSourceJobs,Math.min(budget.inspectionLimit,Number(config.maxPostingsInspectedPerSource)||maxSourceJobs*3));
 const perSearchCandidates=expandedPilot?Math.min(4,maxSourceInspections):maxSourceInspections;
 const sourceFull=source=>(applicationAttemptsBySource[source]||0)>=maxSourceJobs||(sourceCounts.get(source)||0)>=maxSourceInspections;
@@ -222,6 +223,7 @@ async function attempt(job){
   const url=normalizeUrl(job.url,job.url);
   if(!url || seen.has(url) || seenRequisitions.has(inspectionIdentity(url)) || budget.exhausted) return false;
   if(heldUrls.has(url)){recordSkip('operator-readiness-hold');return false;}
+  if(profileBlockedSources.has(job.source)){recordSkip('source-profile-completion-required');return false;}
   const urlSource=sourceFor(url),directSource='direct:'+new URL(url).hostname;
   if(blockedSources.has(job.source)||blockedSources.has(urlSource)||blockedSources.has(directSource)){recordSkip(`prelogin-${job.source}-needs-signin`);return false;}
   seen.add(url);
@@ -256,6 +258,7 @@ async function attempt(job){
     result={timestamp:new Date().toISOString(),url,source:job.source||'',status:'error',blocker:String(error?.message||error),title:job.anchorText||'',company:'',fit_score:0};
   }
   appendLog(logPath,result);
+  if(job.source==='jobicy'&&result.status==='skipped-not-application-form'&&/profile editor/i.test(result.blocker||''))profileBlockedSources.add(job.source);
   if((['needs-review','authentication-required','blocked','submit-clicked-unverified'].includes(result.status)||/profile editor/i.test(result.blocker||'')))assistanceQueue.push({url:result.url,source:result.source,company:result.company,title:result.title,status:result.status,blocker:result.blocker,artifact:result.artifact_path,action:result.status==='submit-clicked-unverified'?'Read-only confirmation check; never resubmit':result.status==='blocked'||result.status==='authentication-required'?'Operator must resolve authentication/human verification':'Inspect captured form; only fill explicit facts, leave agreements and final submit to normal validation'});
   if(result.cover_letter_used==='generated')coverLettersGenerated++;
   simplifyClicks += Number(result.simplifyClicks || 0);
@@ -306,7 +309,9 @@ function sourceFor(url){
 }
 
 try {
-  for(const raw of config.jobUrls||[]){
+  // Newly resolved answers and explicit retries must actually be revisited,
+  // rather than waiting for a search engine to rediscover the same link.
+  for(const raw of [...approvedRetries,...(config.jobUrls||[])]){
     if(budget.exhausted)break;
     const url=typeof raw==='string'?raw:raw.url;
     if(!url) continue;
@@ -329,7 +334,7 @@ try {
       console.log(`  ${found.length} filtered listings in feed`);
       let sourceCount=0;
       for(const job of found){
-        if(budget.exhausted || sourceFull(jobBatch.source) || (pilot&&sourceCount>=3)) break;
+        if(budget.exhausted || sourceFull(jobBatch.source) || profileBlockedSources.has(jobBatch.source) || (pilot&&sourceCount>=3)) break;
         if(await attempt(job)){sourceCount++;sourceCounts.set(jobBatch.source,sourceCount);}
       }
       sourceCounts.set(jobBatch.source,sourceCount);
@@ -338,7 +343,8 @@ try {
     }
   }
   // Fair round-robin: every enabled site gets a turn before any site consumes a second query.
-  for(const task of discoveryPlan.browserTasks){
+  const deferred=[];
+  for(const [taskIndex,task] of discoveryPlan.browserTasks.entries()){
     if(budget.exhausted)break;
     const source=task.source,query=task.query;
     if(blockedSources.has(source)){recordSkip(`prelogin-${source}-needs-signin`);continue;}
@@ -371,12 +377,22 @@ try {
     browserLinks+=found.length;
     candidatesBySource[source]=(candidatesBySource[source]||0)+found.length;
     console.log(`  ${found.length} candidate link(s) found.`);
+    const quota=expandedPilot?firstPassQuota(budget.inspectionLimit-budget.inspected,discoveryPlan.browserTasks.length-taskIndex):Infinity;
+    let inspectedHere=0;const extras=[];
     for(const job of found){
       if(budget.exhausted||sourceFull(source))break;
+      if(inspectedHere>=quota){extras.push(job);continue;}
       const attempted=await attempt(job);
+      if(attempted)inspectedHere++;
       if(attempted){sourceCount++;sourceCounts.set(source,sourceCount);}
     }
     sourceCounts.set(source,sourceCount);
+    if(extras.length)deferred.push({source,jobs:extras});
+  }
+  while(deferred.length&&!budget.exhausted){
+    const group=deferred.shift();if(sourceFull(group.source))continue;
+    const job=group.jobs.shift();if(await attempt(job))sourceCounts.set(group.source,(sourceCounts.get(group.source)||0)+1);
+    if(group.jobs.length)deferred.push(group);
   }
 } catch(error) {
   reportFailure(error,1);
@@ -397,7 +413,7 @@ try {
   fs.mkdirSync(outboxDir,{recursive:true});
   fs.writeFileSync(path.join(outboxDir,'gmail-verification-summary.json'),JSON.stringify(gmailSummary,null,2));
   fs.writeFileSync(path.join(outboxDir,'desktop-assistance-queue.json'),JSON.stringify({createdAt:new Date().toISOString(),pid:process.pid,items:assistanceQueue},null,2));
-  const summary={pid:process.pid,startedAt,build,watchdogTimeoutMs:watchdogMs,watchdogTimeoutCount:timeouts,createdAt:new Date().toISOString(),kind:dryRun?'dry-run':expandedPilot?'live-monitored':pilot?'live-pilot':'live-attempt',jobsProcessed:processed,applicationAttempts:budget.applicationAttempts,postingsInspectionLimit:budget.inspectionLimit,candidatesOpened:discovered,searches,searchBudget:maxSearches,plannedBrowserSearches:discoveryPlan.browserTasks.length,feedsLoaded,feedLinks,browserLinks,simplifyClicks,simplifyStartClicks,simplifyUsed,coverLettersGenerated,loginStage:{enabled:loginStage.enabled!==false,manualAcknowledgment:loginStage.enabled!==false,sitesOpened:loginStage.report?.siteCount||0,blockedSources:[...blockedSources],autoEnabledSources:loginStage.report?.autoEnabled||[],reportFile:loginStage.report?path.join(root,'data','prelogin-status.json'):null},discoverySources:discoveryPlan.sourceCount,browserSearchesBySource,applicationAttemptsBySource,postingsInspectedBySource:Object.fromEntries(sourceCounts),candidatesBySource,...counts,skippedReasons,
+  const summary={pid:process.pid,startedAt,build,watchdogTimeoutMs:watchdogMs,watchdogTimeoutCount:timeouts,createdAt:new Date().toISOString(),kind:dryRun?'dry-run':expandedPilot?'live-monitored':pilot?'live-pilot':'live-attempt',jobsProcessed:processed,applicationAttempts:budget.applicationAttempts,postingsInspectionLimit:budget.inspectionLimit,candidatesOpened:discovered,searches,searchBudget:maxSearches,plannedBrowserSearches:discoveryPlan.browserTasks.length,feedsLoaded,feedLinks,browserLinks,simplifyClicks,simplifyStartClicks,simplifyUsed,coverLettersGenerated,loginStage:{enabled:loginStage.enabled!==false,manualAcknowledgment:loginStage.enabled!==false,sitesOpened:loginStage.report?.siteCount||0,blockedSources:[...blockedSources],autoEnabledSources:loginStage.report?.autoEnabled||[],reportFile:loginStage.report?path.join(root,'data','prelogin-status.json'):null},discoverySources:discoveryPlan.sourceCount,browserSearchesBySource,applicationAttemptsBySource,postingsInspectedBySource:Object.fromEntries(sourceCounts),candidatesBySource,profileBlockedSources:[...profileBlockedSources],...counts,skippedReasons,
     statusDefinitions:{confirmed:'Browser evidence only; NOT included in successful email-confirmed count',browserSuccessObserved:'New positive employer-page text with saved evidence; not an independent email receipt',pendingReceipt:'Browser message or success URL; independent receipt pending',unverified:'Submit was clicked; status uncertain—do not retry automatically',emailConfirmed:'Unique job and employer matched to an affirmative Gmail acknowledgement'},
     gmailVerification:gmailSummary,
     actualEmployerEmailConfirmations:gmailSummary.totalEmailConfirmed??null,

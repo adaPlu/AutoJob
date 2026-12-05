@@ -92,6 +92,10 @@ export async function findApplicationScope(page) {
       const root=frame.locator('oc-oneclick-form');
       if(await root.count()===1&&await root.isVisible().catch(()=>false)&&await root.locator('oc-resume-upload spl-dropzone[data-test="resume-upload"]').count()===1)return {root,frame,score:1000,smartCustom:true};
     }
+    if(/^https:\/\/(?:www\.)?kake\.co\/jobs\//i.test(frame.url())){
+      const root=frame.locator('form').filter({has:frame.locator('input[type="file"][name="resume"]')}).filter({has:frame.getByRole('button',{name:'Apply Now',exact:true})});
+      if(await root.count()===1&&await root.isVisible().catch(()=>false))return {root,frame,score:1000,customUnmarked:true};
+    }
     const candidates=frame.locator(SCOPES);
     const n=Math.min(40,await candidates.count().catch(()=>0));
     for(let i=0;i<n;i++) {
@@ -127,9 +131,16 @@ const FIELD_MAP = [
 
 // Only use screening answers explicitly established by the user. Never guess experience,
 // credentials, compensation, protected-class answers, or acceptance of legal agreements.
+// Exact residence question, not a work authorization or citizenship inference.
+export function knownResidenceAnswer(question,profile={}){
+ const q=norm(question);
+ if(!['are you currently based in the united states or canada','are you currently based in the united states'].includes(q))return '';
+ return /^(?:united states(?: of america)?|us|usa|u\.s\.a?\.?)$/i.test(compact(profile.country))?'Yes':'';
+}
 export function answerForQuestion(description, type, profile={}, config={}) {
   const text=compact(description);
   if (!text || SENSITIVE.test(text)) return '';
+  const residence=knownResidenceAnswer(text,profile);if(residence)return residence;
   const userAnswers = profile.applicationAnswers || {};
   for (const [prompt, answer] of Object.entries(userAnswers)) {
     if (norm(prompt).length >= 8 && norm(text).includes(norm(prompt)) && answer != null && !Array.isArray(answer) && String(answer).trim()) return String(answer);
@@ -433,7 +444,7 @@ export async function fillApplicationScope({root,profile,config,resumePath}) {
   // Only select group answers explicitly supplied for this exact question.
   // No guessing employer size, industry, tenure, referrals or consent.
   fills+=await fillExplicitScreeningChoices(root,profile.applicationAnswers||{});
-  fills+=(await ashbyYesNoQuestions(root,q=>{const choices=exactScreeningChoices(q.question,profile.applicationAnswers||{});return choices.length===1?choices[0]:null;})).filter(q=>q.filled).length;
+  fills+=(await ashbyYesNoQuestions(root,q=>{const choices=exactScreeningChoices(q.question,profile.applicationAnswers||{});return choices.length===1?choices[0]:knownResidenceAnswer(q.question,profile)||null;})).filter(q=>q.filled).length;
   fills+=await fillChoices(root,profile,config);
   // React/ARIA dropdowns seen on Workday and custom ATS forms.
   const combos=root.locator('[role="combobox"]:not(select),button[aria-haspopup="listbox"]:not([role="combobox"])');
@@ -493,6 +504,12 @@ export const LEGAL_CONSENT_LABEL = /\b(?:certif(?:y|ication)|attest(?:ation)?|un
 export async function getLegalConsentBlockers(root) {
   const controls=root.locator('input[type="checkbox"]:visible,input[type="radio"]:visible,[role="checkbox"]:visible,[role="radio"]:visible');
   const labels=await controls.evaluateAll(els=>els.slice(0,150).filter(el=>!el.disabled).map(el=>{
+    // Observed optional Ashby future recruiting opt-in. Leave it unchecked;
+    // this is not consent to the current application or a required agreement.
+    const group=el.closest('fieldset.ashby-application-form-input-checkbox-group');
+    const heading=group?.querySelector('.ashby-application-form-question-title');
+    const description=group?.querySelector('.ashby-application-form-question-description')?.textContent?.trim()||'';
+    if(el.ownerDocument.location.hostname==='jobs.ashbyhq.com'&&el.type==='checkbox'&&!el.checked&&!el.required&&el.getAttribute('aria-required')!=='true'&&group?.querySelectorAll('input[type="checkbox"]').length===1&&heading?.getAttribute('for')==='_systemfield_data_consent_ack'&&!heading.className.match(/(?:^|\s)_required_/)&&heading.getAttribute('aria-required')!=='true'&&group.getAttribute('aria-required')!=='true'&&/^Do you agree to allow .{1,100} to contact you about job opportunities for up to \d+ years?\?$/i.test(description))return '';
     const label=[...(el.labels||[])].map(x=>x.textContent||'').join(' ') ||
       el.getAttribute('aria-label') || el.closest('label')?.textContent ||
       el.closest('fieldset')?.querySelector('legend')?.textContent || '';

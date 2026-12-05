@@ -110,6 +110,14 @@ export async function clickApplicationEntry(page,patterns,seen=new Set()){
     controls.push(section.getByRole('link',{name:/^apply now(?:\s*[^\w\s])*$/i}),section.getByRole('button',{name:/^apply now(?:\s*[^\w\s])*$/i}));
    }
    if(/^https:\/\/(?:www\.)?wellfound\.com\/jobs\/\d+-/i.test(url)){
+    const modal=frame.locator('[role="dialog"].ReactModal__Content--after-open');
+    if(await modal.count()===1&&await modal.isVisible().catch(()=>false)&&/Applications to this job are managed outside of Wellfound/i.test(await modal.innerText().catch(()=>''))){
+      const external=modal.getByRole('button',{name:'Apply on website',exact:true});
+      if(await external.count()===1&&await external.isVisible().catch(()=>false)&&await external.isEnabled().catch(()=>false)){
+       const key=url+'|external-website-modal';if(!seen.has(key)){seen.add(key);try{await external.click({timeout:5000});return {clicked:true,label:'Apply on website',externalInspectionOnly:true};}catch(error){return {clicked:true,label:'Apply on website',externalInspectionOnly:true,clickError:normalizeEvidence(error.message)};}}
+      }
+    }
+
     const slug=new URL(url).pathname.replace(/^\/jobs\/\d+-/,'').replace(/\/$/,'');
     const links=frame.getByRole('link',{name:/^Apply on [\w .&'-]{2,70}$/i});const destinations=new Map();
     for(let i=0,n=Math.min(12,await links.count().catch(()=>0));i<n;i++){
@@ -416,7 +424,7 @@ export async function processJob({context,job,config,profile,resumePath,outboxDi
     // Simplify can expose its own "Start Application" control on the job
     // page or in a newly opened application window. Check every tracked
     // window, but only click controls scoped to identifiable Simplify UI.
-    if(!['jobicy','jobright','wellfound','remotive','ycombinator','smartrecruiters','icims','workday'].includes(job.source))await startSimplifyAcrossPages();
+    if(!['jobicy','jobright','wellfound','remotive','ycombinator','smartrecruiters','icims','workday'].includes(job.source)&&!/^https:\/\/(?:www\.)?kake\.co\/jobs\//i.test(basePage.url()))await startSimplifyAcrossPages();
     let landing=activePage(pages,basePage);
     await landing.waitForLoadState('domcontentloaded',{timeout:7000}).catch(()=>{});
     let form=await findApplicationScope(landing);
@@ -440,6 +448,7 @@ export async function processJob({context,job,config,profile,resumePath,outboxDi
       if(await stopAtProfile(landing))return result;
       const landingStatus=await applicationGate(landing);
       if(landingStatus){result.status=landingStatus;result.blocker='Site requires manual sign-in or human verification';return result;}
+      if(apply.externalInspectionOnly){result.status='needs-review';result.blocker='Wellfound employer website opened for manual identity and remote eligibility validation. No applicant data filled.';return result;}
       if(apply.externalEmployer){
         const dest=await getMeta(landing,await pageText(landing),config,'companycareers');
         const canon=x=>String(x||'').toLowerCase().replace(/[^a-z0-9]/g,'');
@@ -455,6 +464,7 @@ export async function processJob({context,job,config,profile,resumePath,outboxDi
     const maxSteps=Math.max(1,Math.min(20,Number(config.maxApplicationSteps)||14));
     for (let step=0; step<maxSteps; step++) {
       checkActive();progress(`application-step-${step+1}`);
+      if(form?.customUnmarked){result.status='needs-review';result.blocker='Custom Kake application contains unmarked screening fields and an AI-assistance disclosure; manual validation required. No automated submission.';markApplicationStarted();return result;}
       if(form?.profileBased){result.status='needs-review';result.blocker='Wellfound profile-based application dialog recognized; verify attached profile/resume and answer employer question manually. No submission attempted.';markApplicationStarted();await saveReviewQuestions(form.root);return result;}
       if(form?.preliminary||form?.smartCustom){
         const consent=await smartConsentBlockers(form.root);
@@ -481,6 +491,7 @@ export async function processJob({context,job,config,profile,resumePath,outboxDi
         const preliminary=/smartrecruiters\.com$/i.test(new URL(page.url()).hostname)&&await page.locator('sr-screening-questions-form').isVisible().catch(()=>false);
         result.blocker=preliminary?'SmartRecruiters preliminary screening questions require manual review (custom controls); no further clicks.':'Application form disappeared or moved into unsupported UI';return result;
       }
+      if(form.customUnmarked){result.status='needs-review';result.blocker='Custom Kake application contains unmarked screening fields and an AI-assistance disclosure; manual validation required. No automated submission.';markApplicationStarted();return result;}
       if(form.profileBased){result.status='needs-review';result.blocker='Wellfound profile-based application dialog recognized; verify attached profile/resume and answer employer question manually. No submission attempted.';markApplicationStarted();await saveReviewQuestions(form.root);return result;}
 
       if(form.preliminary||form.smartCustom){const consent=await smartConsentBlockers(form.root);if(consent.length||form.preliminary){result.status='needs-review';result.blocker=consent.length?'Legal acknowledgement needs your review before advancing: '+consent.join('; '):'SmartRecruiters preliminary screening questions require manual review (custom controls); no further clicks.';markApplicationStarted();return result;}
