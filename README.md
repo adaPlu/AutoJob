@@ -437,3 +437,7 @@ Recognize the observed Jobright cover-letter tour and Betterteam same-requisitio
 ### Discovery history gate
 
 By default, normal discovery skips all previously logged normalized job URLs before opening their pages, including invalid listings and unresolved forms. `skipPreviouslyInspected: false` restores the old inspection retry behavior. A newly confirmed screening answer after the last inspection, or an explicit `retryPreviouslyInspectedUrls` entry, can authorize reinspection; neither overrides confirmed, uncertain, ledger-protected or retry-limited submissions. Remove explicit retry entries after their intended use. Search pages filter known candidates before applying candidate limits. History is append-only and prior outcomes are not erased.
+
+### Monitored conversion and source coverage
+
+Monitored runs reserve inspection capacity across planned search tasks, then use deferred candidates round-robin. Jobicy profile-editor redirects pause further Jobicy attempts for that run. Newly approved retries are attempted directly, subject to existing protection. Exact verified residence questions can be answered from the applicant profile. The observed optional unchecked Ashby future-contact opt-in is left unchecked, while checked or required agreements remain held. Kake custom unmarked screening forms and Wellfound external destinations are inspection/manual-review only.
